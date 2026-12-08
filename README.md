@@ -1,0 +1,111 @@
+# CareNote: Patient Interaction and Clinical Summary
+
+CareNote is a local prototype for collecting patient-reported information and
+medical documents, preparing a Gemini-generated clinical summary, and creating a
+PDF draft for physician review. It is not a diagnostic service or a production
+healthcare system.
+
+## Requirements
+
+- Python 3.10 or later
+- Node.js 18 or later (Node 20 LTS recommended) and npm
+- A Google Gemini API key with access to the configured model
+
+## Configure Gemini
+
+1. If you do not already have a `.env`, copy `.env.example` to `.env`. Do not
+   overwrite an existing local `.env`.
+2. Set `GEMINI_API_KEY` in `.env`. Keep this local file private; it is ignored by Git.
+3. Optionally adjust `GEMINI_MODEL` and the session/upload limits. The default is
+   `gemini-3.5-flash-lite`, which Google's current model and pricing documentation
+   lists as stable with free-tier input/output access.
+
+The backend loads `.env` on startup. The API key is used only by the backend and
+is never bundled into the frontend.
+
+## Start the application (Windows PowerShell)
+
+From the repository root, create a Python environment and install backend
+dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
+python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell window, start the frontend:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open the Vite URL shown in the terminal (normally `http://127.0.0.1:5173`).
+The backend API and interactive OpenAPI page are available at
+`http://127.0.0.1:8000` and `http://127.0.0.1:8000/docs`.
+
+## Workflow
+
+1. Start a session and enter patient details and any available medical history.
+2. Record patient answers to the standard and operator-added questions.
+3. Upload relevant PDF, DOCX, TXT, JPG, JPEG, or PNG files (maximum 15 MB each,
+   10 files and 40 MB per session).
+4. Review the intake and explicitly consent before information is sent to Google
+   Gemini for external AI processing.
+5. Review and optionally edit the structured AI draft, or request regeneration.
+6. Generate, preview, and download the PDF. Delete the session when finished.
+
+Readable PDF, DOCX, and TXT content is extracted and labeled by its source file.
+PDFs and supported images are also passed to Gemini's vision-capable model so
+scanned reports and images can be considered. Text and original files are kept in
+the corresponding local session directory while the session is active.
+
+## API endpoints
+
+- `POST /api/patient/session`
+- `POST|GET /api/patient/{session_id}/information`
+- `POST /api/patient/{session_id}/responses`
+- `POST|GET /api/patient/{session_id}/documents`
+- `DELETE /api/patient/{session_id}/documents/{document_id}`
+- `POST /api/clinical-summary/{session_id}/generate`
+- `GET|PUT /api/clinical-summary/{session_id}`
+- `POST|GET /api/clinical-summary/{session_id}/pdf`
+- `DELETE /api/patient/{session_id}`
+
+## Local data and safety
+
+- Session IDs are random UUIDs; each session has its own directory under
+  `backend/data/sessions`.
+- The temporary intake TXT file is deleted after summary processing. Uploaded
+  files and generated PDFs remain in the session directory until the session is
+  deleted or expires.
+- Sessions older than `SESSION_TTL_HOURS` (24 by default) are removed when the
+  backend starts. Use **Delete session data** for immediate cleanup.
+- The backend does not log patient answers or document content. Gemini processing
+  is not attempted until the consent checkbox is accepted.
+- Google's Gemini API free tier may use submitted content to improve its products.
+  The consent screen discloses this; use real patient data only where the patient,
+  organization, and applicable privacy rules permit that external processing.
+- The summary is a draft. It does not generate diagnoses, prescriptions,
+  medication recommendations, or drug-interaction checks. A qualified physician
+  must review and correct the content before clinical use.
+- Local storage, UUID session IDs, and this prototype's controls are not a
+  substitute for authentication, access control, encryption-at-rest, audit
+  controls, regulatory review, or deployment hardening. Do not use this prototype
+  with real patient information unless the environment and external AI processing
+  have been appropriately approved.
+
+## Tests
+
+From the repository root:
+
+```powershell
+python -m unittest discover -s backend\tests -v
+```
+
+The workflow tests mock the Gemini service and do not send test information to
+Google. A live AI workflow requires a valid API key, network access, and an
+available model.

@@ -1,0 +1,518 @@
+import logging
+import os
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncGenerator, Awaitable, Callable
+from uuid import UUID
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from starlette.requests import Request
+from starlette.responses import Response
+
+from .config import (
+    ALLOWED_EXTENSIONS,
+    ALLOWED_ORIGINS,
+    MAX_DOCUMENTS_PER_SESSION,
+    MAX_SESSION_UPLOAD_BYTES,
+    MAX_UPLOAD_BYTES,
+)
+from .schemas import (
+    ClinicalSummary,
+    ClinicalSummaryRecord,
+    ClinicalSummaryUpdate,
+    ConsentRequest,
+    PDFCreated,
+    PatientInformation,
+    QuestionResponse,
+    ResponsesUpdate,
+    SessionCreated,
+    SessionInformation,
+    UploadedDocument,
+)
+from .services.documents import InvalidDocumentError, validate_document
+from .services.gemini import (
+    GeminiConfigurationError,
+    GeminiGenerationError,
+    generate_summary,
+)
+from .services.pdf import build_pdf
+from .storage import (
+    SessionNotFoundError,
+    create_session,
+    delete_session,
+    load_session,
+    locked_session,
+    save_session,
+    session_path,
+    utc_now,
+)
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("patient_app")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    from .storage import remove_expired_sessions
+
+    removed = remove_expired_sessions()
+    if removed:
+        logger.info("Expired local sessions removed: %d", removed)
+    yield
+
+
+app = FastAPI(
+    title="Patient Interaction and Clinical Summary",
+    description=(
+        "Local prototype for collecting patient-reported information, "
+        "reviewing medical documents, and preparing a physician-review draft."
+    ),
+    version="1.0.0",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.middleware("http")
+async def disable_patient_data_caching(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
+def _session_data(session_id: str) -> tuple[Path, dict[str, Any]]:
+    try:
+        directory = session_path(session_id)
+        return directory, load_session(session_id)
+    except SessionNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Patient session not found.") from error
+
+
+def _summary_record(data: dict[str, Any]) -> ClinicalSummaryRecord | None:
+    if not data.get("summary"):
+        return None
+    return ClinicalSummaryRecord(
+        session_id=data["session_id"],
+        summary=ClinicalSummary.model_validate(data["summary"]),
+        original_ai_summary=ClinicalSummary.model_validate(
+            data["original_ai_summary"]
+        ),
+        generated_at=data["summary_generated_at"],
+        is_edited=data["summary_edited"],
+    )
+
+
+def _public_document(document: dict[str, Any]) -> UploadedDocument:
+    return UploadedDocument(
+        document_id=document["document_id"],
+        filename=document["filename"],
+        size=document["size"],
+        content_type=document["content_type"],
+        uploaded_at=document["uploaded_at"],
+    )
+
+
+def _session_response(data: dict[str, Any]) -> SessionInformation:
+    return SessionInformation(
+        session_id=data["session_id"],
+        created_at=data["created_at"],
+        updated_at=data["updated_at"],
+        information=(
+            PatientInformation.model_validate(data["information"])
+            if data.get("information")
+            else None
+        ),
+        responses=[
+            QuestionResponse.model_validate(response)
+            for response in data.get("responses", [])
+        ],
+        documents=[_public_document(document) for document in data.get("documents", [])],
+        summary=_summary_record(data),
+    )
+
+
+def _safe_filename(filename: str | None) -> str:
+    if not filename:
+        raise HTTPException(status_code=400, detail="Every upload needs a filename.")
+    normalized = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if (
+        not normalized
+        or len(normalized) > 180
+        or any(ord(character) < 32 for character in normalized)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid upload filename.")
+    return normalized
+
+
+def _invalidate_summary(data: dict[str, Any]) -> None:
+    data["summary"] = None
+    data["original_ai_summary"] = None
+    data["summary_generated_at"] = None
+    data["summary_edited"] = False
+    data["pdf_filename"] = None
+
+
+def _single_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _create_intake_file(
+    directory: Path,
+    information: PatientInformation,
+    responses: list[QuestionResponse],
+) -> Path:
+    details = [
+        f"Patient Name: {_single_line(information.name)}",
+        f"Patient Age: {information.age if information.age is not None else 'Not provided'}",
+        f"Patient Gender: {_single_line(information.gender or 'Not provided')}",
+        f"Contact Information: {_single_line(information.contact_information or 'Not provided')}",
+        f"Consultation Date: {information.consultation_date.isoformat()}",
+    ]
+    for label, entries in (
+        ("Existing Medical Condition", information.medical_conditions),
+        ("Previous Surgery", information.previous_surgeries),
+        ("Current Medication", information.current_medications),
+        ("Known Allergy", information.known_allergies),
+    ):
+        details.extend(f"{label}: {_single_line(entry)}" for entry in entries)
+    details.extend(
+        f"Doctor/System Question: {_single_line(response.question)}\n"
+        f"Patient Response: {_single_line(response.answer)}"
+        for response in responses
+    )
+    descriptor, filename = tempfile.mkstemp(
+        prefix="intake_", suffix=".txt", dir=directory
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write("\n".join(details) + "\n")
+    return Path(filename)
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/patient/session", response_model=SessionCreated, status_code=201)
+def create_patient_session() -> SessionCreated:
+    data = create_session()
+    return SessionCreated(session_id=data["session_id"], created_at=data["created_at"])
+
+
+@app.post(
+    "/api/patient/{session_id}/information", response_model=SessionInformation
+)
+def save_patient_information(
+    session_id: str, information: PatientInformation
+) -> SessionInformation:
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        data["information"] = information.model_dump(mode="json")
+        _invalidate_summary(data)
+        save_session(session_id, data)
+        return _session_response(data)
+
+
+@app.get(
+    "/api/patient/{session_id}/information", response_model=SessionInformation
+)
+def get_patient_information(session_id: str) -> SessionInformation:
+    _, data = _session_data(session_id)
+    return _session_response(data)
+
+
+@app.post(
+    "/api/patient/{session_id}/responses", response_model=SessionInformation
+)
+def save_patient_responses(
+    session_id: str, update: ResponsesUpdate
+) -> SessionInformation:
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        data["responses"] = [
+            response.model_dump(mode="json") for response in update.responses
+        ]
+        _invalidate_summary(data)
+        save_session(session_id, data)
+        return _session_response(data)
+
+
+@app.post(
+    "/api/patient/{session_id}/documents",
+    response_model=list[UploadedDocument],
+    status_code=201,
+)
+async def upload_patient_documents(
+    session_id: str, files: list[UploadFile] = File(...)
+) -> list[UploadedDocument]:
+    staged_paths: list[Path] = []
+    with locked_session(session_id):
+        directory, data = _session_data(session_id)
+        existing_documents = data["documents"]
+        if len(existing_documents) + len(files) > MAX_DOCUMENTS_PER_SESSION:
+            raise HTTPException(
+                status_code=413,
+                detail=f"A session can contain at most {MAX_DOCUMENTS_PER_SESSION} documents.",
+            )
+        current_size = sum(document["size"] for document in existing_documents)
+        new_documents = []
+        added_size = 0
+        try:
+            for upload in files:
+                filename = _safe_filename(upload.filename)
+                extension = Path(filename).suffix.lower()
+                if extension not in ALLOWED_EXTENSIONS:
+                    raise HTTPException(
+                        status_code=415,
+                        detail=f"Unsupported document type: {extension or 'unknown'}.",
+                    )
+
+                document_id = str(UUID(bytes=os.urandom(16), version=4))
+                stored_name = f"{document_id}{extension}"
+                staged_path = directory / f".{document_id}.upload{extension}"
+                staged_paths.append(staged_path)
+                size = 0
+                with staged_path.open("xb") as destination:
+                    while chunk := await upload.read(64 * 1024):
+                        size += len(chunk)
+                        added_size += len(chunk)
+                        if size > MAX_UPLOAD_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail="A document exceeds the per-file size limit.",
+                            )
+                        if current_size + added_size > MAX_SESSION_UPLOAD_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail="The session upload size limit was exceeded.",
+                            )
+                        destination.write(chunk)
+                if size == 0:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                try:
+                    validate_document(staged_path)
+                except InvalidDocumentError as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                final_path = directory / stored_name
+                staged_path.replace(final_path)
+                staged_paths[-1] = final_path
+                new_documents.append(
+                    {
+                        "document_id": document_id,
+                        "filename": filename,
+                        "stored_name": stored_name,
+                        "size": size,
+                        "content_type": upload.content_type or "application/octet-stream",
+                        "uploaded_at": utc_now().isoformat(),
+                    }
+                )
+                await upload.close()
+            data["documents"].extend(new_documents)
+            _invalidate_summary(data)
+            save_session(session_id, data)
+        except Exception:
+            for path in staged_paths:
+                path.unlink(missing_ok=True)
+            raise
+        finally:
+            for upload in files:
+                await upload.close()
+    return [_public_document(document) for document in data["documents"]]
+
+
+@app.get(
+    "/api/patient/{session_id}/documents", response_model=list[UploadedDocument]
+)
+def list_patient_documents(session_id: str) -> list[UploadedDocument]:
+    _, data = _session_data(session_id)
+    return [_public_document(document) for document in data["documents"]]
+
+
+@app.delete(
+    "/api/patient/{session_id}/documents/{document_id}",
+    response_model=list[UploadedDocument],
+)
+def remove_patient_document(
+    session_id: str, document_id: str
+) -> list[UploadedDocument]:
+    with locked_session(session_id):
+        directory, data = _session_data(session_id)
+        selected = next(
+            (
+                document
+                for document in data["documents"]
+                if document["document_id"] == document_id
+            ),
+            None,
+        )
+        if selected is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        stored_path = directory / selected["stored_name"]
+        if stored_path.parent != directory or not stored_path.is_file():
+            raise HTTPException(status_code=404, detail="Document not found.")
+        stored_path.unlink()
+        data["documents"].remove(selected)
+        _invalidate_summary(data)
+        save_session(session_id, data)
+    return [
+        UploadedDocument.model_validate(document)
+        for document in data["documents"]
+    ]
+
+
+@app.post(
+    "/api/clinical-summary/{session_id}/generate",
+    response_model=ClinicalSummaryRecord,
+)
+def generate_clinical_summary(
+    session_id: str, request: ConsentRequest
+) -> ClinicalSummaryRecord:
+    if not request.consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Patient consent is required before sending information to Gemini.",
+        )
+    with locked_session(session_id):
+        directory, data = _session_data(session_id)
+        if not data.get("information"):
+            raise HTTPException(
+                status_code=409, detail="Save patient information before generating."
+            )
+        data["consent_at"] = utc_now().isoformat()
+        save_session(session_id, data)
+        information = PatientInformation.model_validate(data["information"])
+        responses = [
+            QuestionResponse.model_validate(response)
+            for response in data.get("responses", [])
+        ]
+        intake_path = _create_intake_file(directory, information, responses)
+        try:
+            try:
+                summary = generate_summary(
+                    patient_information=information.model_dump(mode="json"),
+                    responses=[
+                        response.model_dump(mode="json") for response in responses
+                    ],
+                    intake_path=intake_path,
+                    documents=data["documents"],
+                    session_directory=directory,
+                )
+            except GeminiConfigurationError as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            except GeminiGenerationError as error:
+                raise HTTPException(status_code=502, detail=str(error)) from error
+        finally:
+            intake_path.unlink(missing_ok=True)
+
+        generated_at = utc_now().isoformat()
+        summary_data = summary.model_dump(mode="json")
+        data["summary"] = summary_data
+        data["original_ai_summary"] = summary_data
+        data["summary_generated_at"] = generated_at
+        data["summary_edited"] = False
+        data["pdf_filename"] = None
+        save_session(session_id, data)
+        return _summary_record(data)
+
+
+@app.get(
+    "/api/clinical-summary/{session_id}", response_model=ClinicalSummaryRecord
+)
+def get_clinical_summary(session_id: str) -> ClinicalSummaryRecord:
+    _, data = _session_data(session_id)
+    record = _summary_record(data)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Clinical summary not generated.")
+    return record
+
+
+@app.put(
+    "/api/clinical-summary/{session_id}", response_model=ClinicalSummaryRecord
+)
+def update_clinical_summary(
+    session_id: str, update: ClinicalSummaryUpdate
+) -> ClinicalSummaryRecord:
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        if not data.get("summary"):
+            raise HTTPException(status_code=404, detail="Clinical summary not generated.")
+        updated_summary = update.summary.model_dump(mode="json")
+        data["summary"] = updated_summary
+        data["summary_edited"] = (
+            updated_summary != data["original_ai_summary"]
+        )
+        data["pdf_filename"] = None
+        save_session(session_id, data)
+        return _summary_record(data)
+
+
+@app.post(
+    "/api/clinical-summary/{session_id}/pdf", response_model=PDFCreated
+)
+def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
+    with locked_session(session_id):
+        directory, data = _session_data(session_id)
+        if not data.get("summary"):
+            raise HTTPException(status_code=409, detail="Generate a summary first.")
+        filename = f"Clinical_Summary_{session_id}.pdf"
+        try:
+            build_pdf(
+                summary=ClinicalSummary.model_validate(data["summary"]),
+                output_path=directory / filename,
+                consultation_id=session_id,
+                generated_at=data["summary_generated_at"],
+                is_edited=data["summary_edited"],
+            )
+        except Exception as error:
+            logger.error("Clinical summary PDF generation failed.")
+            raise HTTPException(
+                status_code=500, detail="The clinical summary PDF could not be generated."
+            ) from error
+        data["pdf_filename"] = filename
+        save_session(session_id, data)
+    return PDFCreated(
+        download_url=f"/api/clinical-summary/{session_id}/pdf",
+        filename=filename,
+    )
+
+
+@app.get("/api/clinical-summary/{session_id}/pdf")
+def download_clinical_summary_pdf(session_id: str) -> FileResponse:
+    directory, data = _session_data(session_id)
+    filename = data.get("pdf_filename")
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=404, detail="PDF not generated.")
+    path = directory / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="PDF not generated.")
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=filename,
+    )
+
+
+@app.delete("/api/patient/{session_id}", status_code=204)
+def remove_patient_session(session_id: str) -> None:
+    with locked_session(session_id):
+        try:
+            delete_session(session_id)
+        except SessionNotFoundError as error:
+            raise HTTPException(
+                status_code=404, detail="Patient session not found."
+            ) from error
+
