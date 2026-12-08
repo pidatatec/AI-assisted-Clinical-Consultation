@@ -36,6 +36,7 @@ from .services.documents import InvalidDocumentError, validate_document
 from .services.gemini import (
     GeminiConfigurationError,
     GeminiGenerationError,
+    GeminiUnavailableError,
     generate_summary,
 )
 from .services.pdf import build_pdf
@@ -412,6 +413,8 @@ def generate_clinical_summary(
                     session_directory=directory,
                 )
             except GeminiConfigurationError as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            except GeminiUnavailableError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
             except GeminiGenerationError as error:
                 raise HTTPException(status_code=502, detail=str(error)) from error

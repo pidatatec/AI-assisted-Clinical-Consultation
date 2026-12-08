@@ -23,6 +23,17 @@ healthcare system.
 The backend loads `.env` on startup. The API key is used only by the backend and
 is never bundled into the frontend.
 
+Temporary Gemini generation failures (HTTP 408, 429, 500, 502, 503, 504, or 529)
+are retried up to three times with exponential backoff and jitter. If Gemini
+remains unavailable, the review page keeps the saved patient information,
+responses, and documents so generation can be retried without re-entering them.
+The application does not automatically switch models. For example, Google's
+model documentation lists
+[`gemini-3.8-flash`](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)
+as supporting structured output and PDF input; select it explicitly by setting
+`GEMINI_MODEL=gemini-3.8-flash` in `.env` and restarting the backend. Model
+availability and pricing still depend on the account and API access.
+
 ## Start the application (Windows PowerShell)
 
 From the repository root, create a Python environment and install backend

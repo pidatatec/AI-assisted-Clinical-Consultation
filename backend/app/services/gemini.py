@@ -1,11 +1,14 @@
 import json
 import logging
 import os
+import random
+import time
 from pathlib import Path
 from typing import Any
 
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError
 
 from ..config import GEMINI_MODEL
 from ..schemas import ClinicalSummary, PatientInformation
@@ -22,6 +25,22 @@ class GeminiGenerationError(RuntimeError):
     pass
 
 
+class GeminiUnavailableError(GeminiGenerationError):
+    pass
+
+
+MAX_GEMINI_RETRIES = 3
+MAX_GEMINI_ATTEMPTS = MAX_GEMINI_RETRIES + 1
+RETRY_BASE_DELAY_SECONDS = 1.0
+RETRY_MAX_DELAY_SECONDS = 8.0
+RETRYABLE_GEMINI_STATUS_CODES = {408, 429, 500, 502, 503, 504, 529}
+GEMINI_TEMPORARY_UNAVAILABLE_MESSAGE = (
+    "Gemini temporarily unavailable: Your patient information, conversation "
+    "responses, and uploaded documents are saved. Retry generation without "
+    "re-entering them."
+)
+
+
 SYSTEM_INSTRUCTION = """
 You create draft clinical documentation for a physician to review.
 Do not diagnose, prescribe, recommend medication, or claim a diagnosis is confirmed.
@@ -34,13 +53,88 @@ Return only the requested structured JSON.
 """
 
 
+def _clinical_summary_response_schema() -> types.Schema:
+    string_schema = types.Schema(type=types.Type.STRING)
+
+    def string_array_schema() -> types.Schema:
+        return types.Schema(
+            type=types.Type.ARRAY,
+            items=types.Schema(type=types.Type.STRING),
+        )
+
+    patient_properties = {
+        "name": types.Schema(type=types.Type.STRING),
+        "age": types.Schema(type=types.Type.INTEGER, nullable=True),
+        "gender": types.Schema(type=types.Type.STRING, nullable=True),
+        "contact_information": types.Schema(
+            type=types.Type.STRING, nullable=True
+        ),
+        "consultation_date": types.Schema(type=types.Type.STRING),
+        "medical_conditions": string_array_schema(),
+        "previous_surgeries": string_array_schema(),
+        "current_medications": string_array_schema(),
+        "known_allergies": string_array_schema(),
+    }
+    report_schema = types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "source_document": types.Schema(type=types.Type.STRING),
+            "findings": types.Schema(type=types.Type.STRING),
+            "test_values": string_array_schema(),
+        },
+        required=["source_document", "findings", "test_values"],
+    )
+    return types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "patient_information": types.Schema(
+                type=types.Type.OBJECT,
+                properties=patient_properties,
+                required=list(patient_properties),
+            ),
+            "chief_complaints": string_array_schema(),
+            "history_of_present_illness": string_schema,
+            "associated_symptoms": string_array_schema(),
+            "relevant_medical_history": string_array_schema(),
+            "current_medications": string_array_schema(),
+            "known_allergies": string_array_schema(),
+            "previous_investigation_reports": types.Schema(
+                type=types.Type.ARRAY,
+                items=report_schema,
+            ),
+            "ai_generated_clinical_summary": types.Schema(
+                type=types.Type.STRING
+            ),
+            "missing_or_unavailable_information": string_array_schema(),
+        },
+        required=[
+            "patient_information",
+            "chief_complaints",
+            "history_of_present_illness",
+            "associated_symptoms",
+            "relevant_medical_history",
+            "current_medications",
+            "known_allergies",
+            "previous_investigation_reports",
+            "ai_generated_clinical_summary",
+            "missing_or_unavailable_information",
+        ],
+    )
+
+
 def _client() -> genai.Client:
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise GeminiConfigurationError(
             "Gemini is not configured. Set GEMINI_API_KEY in the backend environment."
         )
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            # Keep the application retry loop as the only retry layer.
+            retry_options=types.HttpRetryOptions(attempts=1)
+        ),
+    )
 
 
 def _document_content(
@@ -91,7 +185,8 @@ Prepare a structured draft using the supplied schema.
 
 The patient information is authoritative and must be copied exactly into the
 patient_information field. Original patient statements must not be silently changed.
-Use "Not provided" or an empty list where the source contains no information.
+Use null for missing age, gender, or contact information. Use an empty list for
+missing list information, and "Not provided" for missing narrative text.
 For each investigation report, identify its exact source filename and report only
 findings or test values actually visible in that source. Do not infer missing values.
 Do not include treatment plans, medication recommendations, prescriptions, or
@@ -123,16 +218,52 @@ AVAILABLE SOURCE FILENAMES:
     try:
         for path in model_paths:
             uploaded_files.append(client.files.upload(file=str(path)))
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=[prompt, *uploaded_files],
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                response_schema=ClinicalSummary,
-                temperature=0.1,
-            ),
+        contents = [prompt, *uploaded_files]
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=_clinical_summary_response_schema(),
+            temperature=0.1,
         )
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                response = client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except APIError as error:
+                if error.code not in RETRYABLE_GEMINI_STATUS_CODES:
+                    raise
+                if attempt > MAX_GEMINI_RETRIES:
+                    logger.error(
+                        "Gemini generation failed after %d attempts with HTTP "
+                        "%s (%s).",
+                        attempt,
+                        error.code,
+                        error.status,
+                    )
+                    raise GeminiUnavailableError(
+                        GEMINI_TEMPORARY_UNAVAILABLE_MESSAGE
+                    ) from error
+                delay_cap = min(
+                    RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)),
+                    RETRY_MAX_DELAY_SECONDS,
+                )
+                retry_delay = random.uniform(0, delay_cap)
+                logger.warning(
+                    "Gemini generation attempt %d/%d failed with HTTP %s (%s); "
+                    "retrying in %.2f seconds.",
+                    attempt,
+                    MAX_GEMINI_ATTEMPTS,
+                    error.code,
+                    error.status,
+                    retry_delay,
+                )
+                time.sleep(retry_delay)
         if response.parsed is not None:
             summary = ClinicalSummary.model_validate(response.parsed)
         elif response.text and response.text.strip():
@@ -155,7 +286,15 @@ AVAILABLE SOURCE FILENAMES:
         raise
     except Exception as error:
         primary_error = error
-        logger.error("Clinical summary generation failed.")
+        if isinstance(error, APIError):
+            logger.error(
+                "Clinical summary generation failed: Gemini API returned "
+                "%s (%s).",
+                error.code,
+                error.status,
+            )
+        else:
+            logger.error("Clinical summary generation failed.")
         raise GeminiGenerationError(
             "Gemini could not generate a valid clinical summary. Please retry."
         ) from error

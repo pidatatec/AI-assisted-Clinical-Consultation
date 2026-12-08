@@ -16,6 +16,7 @@ const STANDARD_QUESTIONS = [
   "What other symptoms have you noticed?",
 ];
 const TODAY = new Date().toISOString().slice(0, 10);
+const TEMPORARY_GEMINI_ERROR_PREFIX = "Gemini temporarily unavailable:";
 const EMPTY_FORM = {
   name: "",
   age: "",
@@ -90,6 +91,9 @@ export default function App() {
     }[page];
     return step ?? -1;
   }, [page]);
+  const isTemporaryGeminiUnavailable = error.startsWith(
+    TEMPORARY_GEMINI_ERROR_PREFIX,
+  );
 
   async function restoreSession(savedId) {
     setBusy(true);
@@ -326,7 +330,14 @@ export default function App() {
       <main className="main-content">
         {error && (
           <div className="alert alert-error" role="alert">
-            <strong>Something went wrong.</strong> {error}
+            <strong>
+              {isTemporaryGeminiUnavailable
+                ? "Gemini is temporarily unavailable."
+                : "Something went wrong."}
+            </strong>{" "}
+            {isTemporaryGeminiUnavailable
+              ? error.slice(TEMPORARY_GEMINI_ERROR_PREFIX.length).trim()
+              : error}
           </div>
         )}
         {notice && <div className="alert alert-success" role="status">{notice}</div>}
@@ -738,15 +749,16 @@ function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) 
     } finally {
       setSaving(false);
     }
-    function regenerate() {
-      if (
-        (record.is_edited || hasLocalEdits) &&
-        !window.confirm("Regenerating will replace the current edited summary. Continue?")
-      ) {
-        return;
-      }
-      onRegenerate();
+  }
+  async function regenerate() {
+    if (typeof onRegenerate !== "function") return;
+    if (
+      (record.is_edited || hasLocalEdits) &&
+      !window.confirm("Regenerating will replace the current edited summary. Continue?")
+    ) {
+      return;
     }
+    await onRegenerate();
   }
   return (
     <section className="content-card summary-page">
@@ -784,7 +796,7 @@ function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) 
       <div className="form-actions summary-actions">
         <button className="button button-quiet" onClick={onBack}>Back to patient review</button>
         <div className="button-group">
-          <button className="button button-secondary" disabled={busy || saving} onClick={regenerate}>Regenerate</button>
+          <button className="button button-secondary" disabled={busy || saving || !onRegenerate} onClick={regenerate}>Regenerate</button>
           <button className="button button-secondary" disabled={busy || saving} onClick={save}>{saving ? "Saving…" : "Save edits"}</button>
           <button className="button button-primary" disabled={busy || saving} onClick={makePdf}>Create PDF</button>
         </div>
