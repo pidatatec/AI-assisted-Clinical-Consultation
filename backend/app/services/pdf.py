@@ -6,6 +6,8 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     KeepTogether,
     Paragraph,
@@ -27,30 +29,85 @@ def _text(value: str) -> str:
     return escape(value).replace("\n", "<br/>")
 
 
+class AccessibleParagraph(Paragraph):
+    def __init__(self, text: str, style: ParagraphStyle, actual_text: str) -> None:
+        super().__init__(text, style)
+        self.actual_text = actual_text
+
+    def draw(self) -> None:
+        if self.style.shaping:
+            encoded = self.actual_text.encode("utf-16-be").hex().upper()
+            self.canv._code.append(
+                f"/Span << /ActualText <FEFF{encoded}> >> BDC"
+            )
+            super().draw()
+            self.canv._code.append("EMC")
+            text = self.canv.beginText(0, self.height - self.style.leading)
+            text.setFont(self.style.fontName, self.style.fontSize)
+            text.setTextRenderMode(3)
+            text.setLeading(self.style.leading)
+            for line in self.actual_text.splitlines() or [""]:
+                text.textLine(line)
+            self.canv.drawText(text)
+            return
+        encoded = self.actual_text.encode("utf-16-be").hex().upper()
+        self.canv._code.append(f"/Span << /ActualText <FEFF{encoded}> >> BDC")
+        super().draw()
+        self.canv._code.append("EMC")
+
+
+def _formatted_paragraph(
+    markup: str, actual_text: str, style: ParagraphStyle
+) -> AccessibleParagraph:
+    return AccessibleParagraph(markup, style, actual_text)
+
+
 def _paragraph(value: str, style: ParagraphStyle) -> Paragraph:
-    return Paragraph(_text(value), style)
+    return AccessibleParagraph(_text(value), style, value)
 
 
 def _section(
-    story: list, title: str, values: list[str], heading: ParagraphStyle, body: ParagraphStyle
+    story: list,
+    title: str,
+    values: list[str],
+    heading: ParagraphStyle,
+    body: ParagraphStyle,
+    empty_label: str,
 ) -> None:
-    story.append(Paragraph(escape(title), heading))
+    story.append(_paragraph(title, heading))
     if values:
         for value in values:
             story.append(_paragraph(value, body))
     else:
-        story.append(_paragraph("Not provided", body))
+        story.append(_paragraph(empty_label, body))
     story.append(Spacer(1, 3 * mm))
 
 
-def _page_number(canvas, document) -> None:
+def _page_number(canvas, document, labels: dict[str, str], font_name: str, shaping: bool) -> None:
     canvas.saveState()
     canvas.setStrokeColor(colors.HexColor("#D7E1E8"))
     canvas.line(18 * mm, 16 * mm, 192 * mm, 16 * mm)
-    canvas.setFont("Helvetica", 8)
+    canvas.setFont(font_name, 8)
     canvas.setFillColor(MUTED)
-    canvas.drawString(18 * mm, 11 * mm, "AI-generated draft — pending doctor review")
-    canvas.drawRightString(192 * mm, 11 * mm, f"Page {document.page}")
+    encoded_footer = labels["footer"].encode("utf-16-be").hex().upper()
+    canvas._code.append(f"/Span << /ActualText <FEFF{encoded_footer}> >> BDC")
+    canvas.drawString(
+        18 * mm,
+        11 * mm,
+        labels["footer"],
+        shaping=shaping,
+    )
+    canvas._code.append("EMC")
+    page_label = f"{labels['page']} {document.page}"
+    encoded_page = page_label.encode("utf-16-be").hex().upper()
+    canvas._code.append(f"/Span << /ActualText <FEFF{encoded_page}> >> BDC")
+    canvas.drawRightString(
+        192 * mm,
+        11 * mm,
+        page_label,
+        shaping=shaping,
+    )
+    canvas._code.append("EMC")
     canvas.restoreState()
 
 
@@ -60,42 +117,157 @@ def build_pdf(
     consultation_id: str,
     generated_at: str,
     is_edited: bool,
+    language: str = "en",
+    approved: bool = False,
 ) -> None:
     styles = getSampleStyleSheet()
+    font_regular = "Helvetica"
+    font_bold = "Helvetica-Bold"
+    if language == "te":
+        telugu_font = Path(__file__).resolve().parents[1] / "fonts" / "NotoSansTelugu.ttf"
+        if not telugu_font.is_file():
+            raise FileNotFoundError("The embedded Noto Sans Telugu font is required.")
+        if "NotoTelugu" not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont("NotoTelugu", str(telugu_font)))
+        if not pdfmetrics.getFont("NotoTelugu").shapable:
+            raise RuntimeError("Telugu PDF shaping requires the uharfbuzz dependency.")
+        font_regular = "NotoTelugu"
+        font_bold = "NotoTelugu"
+    labels = {
+        "en": {
+            "title": "Clinical Summary", "draft": "DRAFT",
+            "patient": "Patient Information", "name": "Name", "age": "Age",
+            "gender": "Gender", "contact": "Contact", "date": "Consultation date",
+            "complaints": "Chief Complaints", "history": "History of Present Illness",
+            "symptoms": "Associated Symptoms", "medical": "Relevant Medical History",
+            "medications": "Current Medications", "allergies": "Known Allergies",
+            "reports": "AI Observations from Uploaded Reports",
+            "laboratory_findings": "Extracted Laboratory Findings",
+            "test_name": "Test name", "value_unit": "Value / unit",
+            "reference_range": "Reference range", "abnormal": "Abnormal",
+            "automatic_extraction": "Automatic", "corrected_extraction": "Corrected",
+            "ai": "AI-Generated Clinical Summary",
+            "missing": "Missing or Unavailable Information", "doctor": "Doctor's Review",
+            "footer": (
+                "Reviewed and approved by physician"
+                if approved
+                else "AI-generated draft — pending doctor review"
+            ),
+            "page": "Page", "not_provided": "Not provided", "none": "None provided",
+            "source": "Source document", "findings": "Findings",
+            "test_values": "Test values / units", "consultation": "Consultation",
+            "generated": "Generated", "manual_edit": "Manually edited after AI generation",
+            "ai_generated": "AI-generated",
+            "draft_notice": "PHYSICIAN-APPROVED" if approved else "DRAFT",
+            "review_required": (
+                "Reviewed and approved by physician."
+                if approved
+                else "Physician review required."
+            ),
+            "doctor_disclaimer": (
+                (
+                    "This summary was reviewed and approved by a qualified physician. "
+                    if approved
+                    else "This draft is for review and correction by a qualified physician. "
+                )
+                + "It is not a confirmed diagnosis or prescription."
+            ),
+            "physician_name": "Physician name", "signature": "Signature",
+            "date": "Date", "consultation_id": "Consultation ID",
+            "remarks": "Doctor's Remarks",
+        },
+        "te": {
+            "title": "వైద్య సారాంశం", "draft": "ముసాయిదా",
+            "patient": "రోగి సమాచారం", "name": "పేరు", "age": "వయస్సు",
+            "gender": "లింగం", "contact": "సంప్రదింపు సమాచారం", "date": "సంప్రదింపు తేదీ",
+            "complaints": "ప్రధాన ఫిర్యాదులు", "history": "ప్రస్తుత అనారోగ్య చరిత్ర",
+            "symptoms": "సంబంధిత లక్షణాలు", "medical": "సంబంధిత వైద్య చరిత్ర",
+            "medications": "ప్రస్తుత మందులు", "allergies": "తెలిసిన అలర్జీలు",
+            "reports": "అప్‌లోడ్ చేసిన నివేదికలపై AI పరిశీలనలు",
+            "laboratory_findings": "ప్రయోగశాల ఫలితాలు",
+            "test_name": "పరీక్ష పేరు", "value_unit": "విలువ / యూనిట్",
+            "reference_range": "సూచన పరిధి", "abnormal": "అసాధారణం",
+            "automatic_extraction": "స్వయంచాలక",
+            "corrected_extraction": "సరిచేసిన",
+            "ai": "AI-సృష్టించిన వైద్య సారాంశం",
+            "missing": "లేని లేదా అందుబాటులో లేని సమాచారం", "doctor": "వైద్యుడి సమీక్ష",
+            "footer": (
+                "వైద్యుడు సమీక్షించి ఆమోదించారు"
+                if approved
+                else "AI సృష్టించిన ముసాయిదా — వైద్యుడి సమీక్ష కోసం"
+            ),
+            "page": "పేజీ", "not_provided": "అందించలేదు", "none": "ఏవీ అందించలేదు",
+            "source": "మూల పత్రం", "findings": "నివేదికలోని ఫలితాలు",
+            "test_values": "పరీక్ష విలువలు / యూనిట్లు", "consultation": "సంప్రదింపు",
+            "generated": "రూపొందించిన సమయం", "manual_edit": "AI రూపొందించిన తర్వాత సవరించబడింది",
+            "ai_generated": "AI రూపొందించినది",
+            "draft_notice": "వైద్యుడు ఆమోదించారు" if approved else "ముసాయిదా",
+            "review_required": (
+                "వైద్యుడు సమీక్షించి ఆమోదించారు."
+                if approved
+                else "వైద్యుడి సమీక్ష అవసరం."
+            ),
+            "doctor_disclaimer": (
+                (
+                    "ఈ సారాంశాన్ని అర్హత కలిగిన వైద్యుడు సమీక్షించి ఆమోదించారు. "
+                    if approved
+                    else "ఈ ముసాయిదాను అర్హత కలిగిన వైద్యుడు సమీక్షించి సరిచేయాలి. "
+                )
+                + "ఇది నిర్ధారిత రోగనిర్ధారణ లేదా మందుల చీటీ కాదు."
+            ),
+            "physician_name": "వైద్యుడి పేరు", "signature": "సంతకం",
+            "date": "తేదీ", "consultation_id": "సంప్రదింపు గుర్తింపు సంఖ్య",
+            "remarks": "వైద్యుడి వ్యాఖ్యలు",
+        },
+    }[language if language == "te" else "en"]
+    shaping = language == "te"
     title = ParagraphStyle(
         "ClinicalTitle",
         parent=styles["Title"],
-        fontName="Helvetica-Bold",
+        fontName=font_bold,
         fontSize=19,
         leading=23,
         textColor=NAVY,
         alignment=TA_CENTER,
         spaceAfter=5 * mm,
+        shaping=shaping,
     )
     subtitle = ParagraphStyle(
         "ClinicalSubtitle",
         parent=styles["Normal"],
+        fontName=font_regular,
         fontSize=9,
         leading=13,
         textColor=MUTED,
         alignment=TA_CENTER,
+        shaping=shaping,
     )
     heading = ParagraphStyle(
         "ClinicalHeading",
         parent=styles["Heading2"],
+        fontName=font_bold,
         fontSize=11,
         leading=14,
         textColor=NAVY,
         spaceBefore=3 * mm,
         spaceAfter=2 * mm,
         keepWithNext=True,
+        shaping=shaping,
     )
     body = ParagraphStyle(
         "ClinicalBody",
         parent=styles["BodyText"],
+        fontName=font_regular,
         fontSize=9.5,
         leading=14,
         spaceAfter=2 * mm,
+        shaping=shaping,
+    )
+    compact_heading = ParagraphStyle(
+        "CompactClinicalHeading",
+        parent=heading,
+        fontSize=9,
+        leading=12,
     )
     small = ParagraphStyle(
         "ClinicalSmall",
@@ -105,40 +277,47 @@ def build_pdf(
         textColor=MUTED,
     )
     patient = summary.patient_information
-    generated_label = "Manually edited after AI generation" if is_edited else "AI-generated"
+    generated_label = labels["manual_edit"] if is_edited else labels["ai_generated"]
     story = [
-        Paragraph("Clinical Summary", title),
-        Paragraph(
+        _paragraph(labels["title"], title),
+        _formatted_paragraph(
             f"<b>{_text(patient.name)}</b> &nbsp; | &nbsp; "
-            f"Consultation: {_text(patient.consultation_date.isoformat())} "
-            f"&nbsp; | &nbsp; Generated: {_text(generated_at)}",
+            f"{labels['consultation']}: {_text(patient.consultation_date.isoformat())} "
+            f"&nbsp; | &nbsp; {labels['generated']}: {_text(generated_at)}",
+            (
+                f"{patient.name} | {labels['consultation']}: "
+                f"{patient.consultation_date.isoformat()} | "
+                f"{labels['generated']}: {generated_at}"
+            ),
             subtitle,
         ),
         Spacer(1, 5 * mm),
-        Paragraph(
-            f"<b>DRAFT — {escape(generated_label)}. Physician review required.</b>",
+        _formatted_paragraph(
+            f"<b>{escape(labels['draft_notice'])} — {escape(generated_label)}. "
+            f"{escape(labels['review_required'])}</b>",
+            f"{labels['draft_notice']} — {generated_label}. {labels['review_required']}",
             _paragraph_style(body, TA_CENTER),
         ),
         Spacer(1, 3 * mm),
-        Paragraph("Patient Information", heading),
+        _paragraph(labels["patient"], heading),
     ]
 
     demographics = [
-        [Paragraph("<b>Name</b>", body), _paragraph(patient.name, body)],
+        [_formatted_paragraph(f"<b>{labels['name']}</b>", labels["name"], body), _paragraph(patient.name, body)],
         [
-            Paragraph("<b>Age</b>", body),
-            _paragraph(str(patient.age) if patient.age is not None else "Not provided", body),
+            _formatted_paragraph(f"<b>{labels['age']}</b>", labels["age"], body),
+            _paragraph(str(patient.age) if patient.age is not None else labels["not_provided"], body),
         ],
         [
-            Paragraph("<b>Gender</b>", body),
-            _paragraph(patient.gender or "Not provided", body),
+            _formatted_paragraph(f"<b>{labels['gender']}</b>", labels["gender"], body),
+            _paragraph(patient.gender or labels["not_provided"], body),
         ],
         [
-            Paragraph("<b>Contact</b>", body),
-            _paragraph(patient.contact_information or "Not provided", body),
+            _formatted_paragraph(f"<b>{labels['contact']}</b>", labels["contact"], body),
+            _paragraph(patient.contact_information or labels["not_provided"], body),
         ],
         [
-            Paragraph("<b>Consultation date</b>", body),
+            _formatted_paragraph(f"<b>{labels['date']}</b>", labels["date"], body),
             _paragraph(patient.consultation_date.isoformat(), body),
         ],
     ]
@@ -159,40 +338,123 @@ def build_pdf(
     )
     story.extend([identity, Spacer(1, 3 * mm)])
 
-    _section(story, "Chief Complaints", summary.chief_complaints, heading, body)
+    _section(
+        story, labels["complaints"], summary.chief_complaints, heading, body,
+        labels["not_provided"],
+    )
     _section(
         story,
-        "History of Present Illness",
+        labels["history"],
         [summary.history_of_present_illness] if summary.history_of_present_illness else [],
         heading,
         body,
+        labels["not_provided"],
     )
-    _section(story, "Associated Symptoms", summary.associated_symptoms, heading, body)
+    _section(
+        story, labels["symptoms"], summary.associated_symptoms, heading, body,
+        labels["not_provided"],
+    )
     _section(
         story,
-        "Relevant Medical History",
+        labels["medical"],
         summary.relevant_medical_history,
         heading,
         body,
+        labels["not_provided"],
     )
-    _section(story, "Current Medications", summary.current_medications, heading, body)
-    _section(story, "Known Allergies", summary.known_allergies, heading, body)
+    _section(
+        story, labels["medications"], summary.current_medications, heading, body,
+        labels["not_provided"],
+    )
+    _section(
+        story, labels["allergies"], summary.known_allergies, heading, body,
+        labels["not_provided"],
+    )
 
-    story.append(Paragraph("Previous Investigation Reports", heading))
+    story.append(_paragraph(labels["laboratory_findings"], compact_heading))
+    if summary.laboratory_findings:
+        rows = [[
+            _formatted_paragraph(f"<b>{escape(labels['source'])}</b>", labels["source"], small),
+            _formatted_paragraph(f"<b>{escape(labels['test_name'])}</b>", labels["test_name"], small),
+            _formatted_paragraph(
+                f"<b>{escape(labels['value_unit'])}</b>",
+                labels["value_unit"],
+                small,
+            ),
+            _formatted_paragraph(
+                f"<b>{escape(labels['reference_range'])}</b>",
+                labels["reference_range"],
+                small,
+            ),
+            _formatted_paragraph(
+                f"<b>{escape(labels['abnormal'])}</b>",
+                labels["abnormal"],
+                small,
+            ),
+        ]]
+        for finding in summary.laboratory_findings:
+            rows.append([
+                _paragraph(
+                    "\n".join(
+                        [
+                            finding.source_document,
+                            labels[
+                                "corrected_extraction"
+                                if finding.extraction_source == "corrected"
+                                else "automatic_extraction"
+                            ],
+                        ]
+                    ),
+                    small,
+                ),
+                _paragraph(finding.test_name, small),
+                _paragraph(
+                    f"{finding.value} {finding.unit}".strip(),
+                    small,
+                ),
+                _paragraph(finding.reference_range or labels["not_provided"], small),
+                _paragraph(labels["abnormal"] if finding.abnormal else "—", small),
+            ])
+        laboratory_table = Table(
+            rows,
+            colWidths=[30 * mm, 70 * mm, 22 * mm, 28 * mm, 24 * mm],
+            repeatRows=1,
+            splitByRow=1,
+            hAlign="LEFT",
+        )
+        laboratory_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), PALE_BLUE),
+                    ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D7E1E8")),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#D7E1E8")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.append(laboratory_table)
+    else:
+        story.append(_paragraph(labels["none"], body))
+
+    story.append(_paragraph(labels["reports"], heading))
     if summary.previous_investigation_reports:
         rows = [
             [
-                Paragraph("<b>Source document</b>", body),
-                Paragraph("<b>Findings</b>", body),
-                Paragraph("<b>Test values / units</b>", body),
+                _formatted_paragraph(f"<b>{escape(labels['source'])}</b>", labels["source"], body),
+                _formatted_paragraph(f"<b>{escape(labels['findings'])}</b>", labels["findings"], body),
+                _formatted_paragraph(f"<b>{escape(labels['test_values'])}</b>", labels["test_values"], body),
             ]
         ]
         for report in summary.previous_investigation_reports:
             rows.append(
                 [
                     _paragraph(report.source_document, small),
-                    _paragraph(report.findings or "Not provided", small),
-                    _paragraph("\n".join(report.test_values) or "Not provided", small),
+                    _paragraph(report.findings or labels["not_provided"], small),
+                    _paragraph("\n".join(report.test_values) or labels["not_provided"], small),
                 ]
             )
         reports = Table(
@@ -218,38 +480,54 @@ def build_pdf(
         )
         story.append(reports)
     else:
-        story.append(_paragraph("None provided", body))
+        story.append(_paragraph(labels["none"], body))
 
     _section(
         story,
-        "AI-Generated Clinical Summary",
+        labels["ai"],
         [summary.ai_generated_clinical_summary]
         if summary.ai_generated_clinical_summary
         else [],
         heading,
         body,
+        labels["not_provided"],
     )
     _section(
         story,
-        "Missing or Unavailable Information",
+        labels["remarks"],
+        [summary.doctor_remarks] if summary.doctor_remarks else [],
+        heading,
+        body,
+        labels["not_provided"],
+    )
+    _section(
+        story,
+        labels["missing"],
         summary.missing_or_unavailable_information,
         heading,
         body,
+        labels["not_provided"],
     )
     story.append(
         KeepTogether(
             [
-                Paragraph("Doctor's Review", heading),
+                _paragraph(labels["doctor"], heading),
                 _paragraph(
-                    "This draft is for review and correction by a qualified physician. "
-                    "It is not a confirmed diagnosis or prescription.",
+                    labels["doctor_disclaimer"],
                     body,
                 ),
                 Spacer(1, 5 * mm),
-                _paragraph("Physician name: __________________________________________", body),
-                _paragraph("Signature: _________________________________    Date: ______________", body),
+                _paragraph(
+                    labels["physician_name"] + ": __________________________________________",
+                    body,
+                ),
+                _paragraph(
+                    labels["signature"] + ": _________________________________    "
+                    + labels["date"] + ": ______________",
+                    body,
+                ),
                 Spacer(1, 3 * mm),
-                _paragraph("Consultation ID: " + consultation_id, small),
+                _paragraph(labels["consultation_id"] + ": " + consultation_id, small),
             ]
         )
     )
@@ -261,10 +539,13 @@ def build_pdf(
         leftMargin=18 * mm,
         topMargin=17 * mm,
         bottomMargin=21 * mm,
-        title="AI-generated clinical summary",
+        title=labels["title"],
         author="Patient Interaction System",
     )
-    document.build(story, onFirstPage=_page_number, onLaterPages=_page_number)
+    page_callback = lambda canvas, doc: _page_number(
+        canvas, doc, labels, font_regular, shaping
+    )
+    document.build(story, onFirstPage=page_callback, onLaterPages=page_callback)
 
 
 def _paragraph_style(body: ParagraphStyle, alignment: int) -> ParagraphStyle:
@@ -273,5 +554,5 @@ def _paragraph_style(body: ParagraphStyle, alignment: int) -> ParagraphStyle:
         parent=body,
         alignment=alignment,
         textColor=TEAL,
-        fontName="Helvetica-Bold",
+        fontName=body.fontName,
     )

@@ -16,8 +16,44 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  createSession: () =>
-    request("/api/patient/session", { method: "POST" }),
+  createSession: (language = "en") =>
+    request("/api/patient/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language }),
+    }),
+  setLanguage: (sessionId, language) =>
+    request(`/api/patient/${sessionId}/language`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language }),
+    }),
+  punctuate: (text, language) =>
+    request("/api/punctuation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, language }),
+    }),
+  nextQuestion: (sessionId, language) =>
+    request(`/api/patient/${sessionId}/conversation/next`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language }),
+    }),
+  askPatientQuestion: (sessionId, question, consent) =>
+    request(`/api/patient/${sessionId}/questions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, consent }),
+    }),
+  reportExtractions: (sessionId) =>
+    request(`/api/patient/${sessionId}/reports/extraction`),
+  updateReportExtraction: (sessionId, documentId, labValues) =>
+    request(`/api/patient/${sessionId}/reports/${documentId}/extraction`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lab_values: labValues }),
+    }),
   getInformation: (sessionId) =>
     request(`/api/patient/${sessionId}/information`),
   saveInformation: (sessionId, information) =>
@@ -52,11 +88,11 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ consent: true }),
     }),
-  updateSummary: (sessionId, summary) =>
+  updateSummary: (sessionId, summary, approved = false) =>
     request(`/api/clinical-summary/${sessionId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ summary }),
+      body: JSON.stringify({ summary, approved }),
     }),
   createPdf: (sessionId) =>
     request(`/api/clinical-summary/${sessionId}/pdf`, { method: "POST" }),

@@ -23,8 +23,19 @@ from .schemas import (
     ClinicalSummary,
     ClinicalSummaryRecord,
     ClinicalSummaryUpdate,
+    LaboratoryFinding,
     ConsentRequest,
     PDFCreated,
+    ConversationQuestion,
+    ConversationRequest,
+    PunctuationRequest,
+    PunctuationResponse,
+    PatientQuestionEntry,
+    PatientQuestionRequest,
+    PatientQuestionResponse,
+    ReportExtraction,
+    ReportExtractionUpdate,
+    SessionLanguageRequest,
     PatientInformation,
     QuestionResponse,
     ResponsesUpdate,
@@ -33,6 +44,8 @@ from .schemas import (
     UploadedDocument,
 )
 from .services.documents import InvalidDocumentError, validate_document
+from .services.documents import extract_report_preview
+from .services.punctuation_service import format_text
 from .services.gemini import (
     GeminiConfigurationError,
     GeminiGenerationError,
@@ -114,6 +127,7 @@ def _summary_record(data: dict[str, Any]) -> ClinicalSummaryRecord | None:
         ),
         generated_at=data["summary_generated_at"],
         is_edited=data["summary_edited"],
+        approved=data.get("summary_approved", False),
     )
 
 
@@ -132,6 +146,7 @@ def _session_response(data: dict[str, Any]) -> SessionInformation:
         session_id=data["session_id"],
         created_at=data["created_at"],
         updated_at=data["updated_at"],
+        language=data.get("language", "en"),
         information=(
             PatientInformation.model_validate(data["information"])
             if data.get("information")
@@ -140,6 +155,10 @@ def _session_response(data: dict[str, Any]) -> SessionInformation:
         responses=[
             QuestionResponse.model_validate(response)
             for response in data.get("responses", [])
+        ],
+        patient_questions=[
+            PatientQuestionEntry.model_validate(entry)
+            for entry in data.get("patient_questions", [])
         ],
         documents=[_public_document(document) for document in data.get("documents", [])],
         summary=_summary_record(data),
@@ -164,7 +183,32 @@ def _invalidate_summary(data: dict[str, Any]) -> None:
     data["original_ai_summary"] = None
     data["summary_generated_at"] = None
     data["summary_edited"] = False
+    data["summary_approved"] = False
     data["pdf_filename"] = None
+
+
+def _laboratory_findings(
+    directory: Path, data: dict[str, Any]
+) -> list[LaboratoryFinding]:
+    findings = []
+    corrections = data.get("report_extractions", {})
+    for document in data.get("documents", []):
+        preview = extract_report_preview(
+            directory / document["stored_name"],
+            document["document_id"],
+            document["filename"],
+        )
+        corrected = document["document_id"] in corrections
+        values = corrections.get(document["document_id"], preview["lab_values"])
+        findings.extend(
+            LaboratoryFinding(
+                source_document=document["filename"],
+                extraction_source="corrected" if corrected else "automatic",
+                **value,
+            )
+            for value in values
+        )
+    return findings
 
 
 def _single_line(value: str) -> str:
@@ -190,11 +234,16 @@ def _create_intake_file(
         ("Known Allergy", information.known_allergies),
     ):
         details.extend(f"{label}: {_single_line(entry)}" for entry in entries)
-    details.extend(
-        f"Doctor/System Question: {_single_line(response.question)}\n"
-        f"Patient Response: {_single_line(response.answer)}"
-        for response in responses
-    )
+    for response in responses:
+        details.append(
+            f"Doctor/System Question: {_single_line(response.question)}\n"
+            f"Patient Response: {_single_line(response.answer)}"
+        )
+        if response.original_transcription:
+            details.append(
+                "Original Voice Transcription: "
+                f"{_single_line(response.original_transcription)}"
+            )
     descriptor, filename = tempfile.mkstemp(
         prefix="intake_", suffix=".txt", dir=directory
     )
@@ -209,9 +258,105 @@ def health() -> dict[str, str]:
 
 
 @app.post("/api/patient/session", response_model=SessionCreated, status_code=201)
-def create_patient_session() -> SessionCreated:
+def create_patient_session(request: SessionLanguageRequest | None = None) -> SessionCreated:
     data = create_session()
+    if request:
+        data["language"] = request.language
+        save_session(data["session_id"], data)
     return SessionCreated(session_id=data["session_id"], created_at=data["created_at"])
+
+
+@app.put("/api/patient/{session_id}/language", response_model=SessionInformation)
+def set_patient_language(
+    session_id: str, request: SessionLanguageRequest
+) -> SessionInformation:
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        data["language"] = request.language
+        save_session(session_id, data)
+        return _session_response(data)
+
+
+@app.post("/api/punctuation", response_model=PunctuationResponse)
+def punctuate_text(request: PunctuationRequest) -> PunctuationResponse:
+    return PunctuationResponse(
+        original_text=request.text,
+        formatted_text=format_text(request.text, request.language),
+        language=request.language,
+    )
+
+
+@app.post(
+    "/api/patient/{session_id}/conversation/next",
+    response_model=ConversationQuestion,
+)
+def next_conversation_question(
+    session_id: str, request: ConversationRequest
+) -> ConversationQuestion:
+    _, data = _session_data(session_id)
+    language = data.get("language", request.language)
+    from .services.gemini import generate_next_question
+
+    try:
+        return ConversationQuestion.model_validate(
+            generate_next_question(
+                data.get("information"),
+                data.get("responses", []),
+                language,
+            )
+        )
+    except GeminiConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except GeminiGenerationError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("Adaptive conversation question generation failed.")
+        raise HTTPException(
+            status_code=502,
+            detail="The next question could not be generated. Please retry.",
+        ) from error
+
+
+@app.post(
+    "/api/patient/{session_id}/questions",
+    response_model=PatientQuestionEntry,
+    status_code=201,
+)
+def ask_patient_question(
+    session_id: str, request: PatientQuestionRequest
+) -> PatientQuestionEntry:
+    from .services.gemini import generate_patient_answer
+
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        if not request.consent:
+            raise HTTPException(
+                status_code=400,
+                detail="Consent is required before sending this question to AI.",
+            )
+        language = data.get("language", "en")
+        data["patient_question_consent_at"] = utc_now().isoformat()
+        save_session(session_id, data)
+        try:
+            answer = generate_patient_answer(request.question, language)
+        except GeminiConfigurationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except GeminiGenerationError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        except Exception as error:
+            logger.exception("Patient question generation failed.")
+            raise HTTPException(
+                status_code=502,
+                detail="The patient question could not be answered. Please retry.",
+            ) from error
+        entry = PatientQuestionEntry(
+            question=request.question,
+            answer=answer,
+            asked_at=utc_now(),
+        )
+        data.setdefault("patient_questions", []).append(entry.model_dump(mode="json"))
+        save_session(session_id, data)
+        return entry
 
 
 @app.post(
@@ -343,6 +488,59 @@ def list_patient_documents(session_id: str) -> list[UploadedDocument]:
     return [_public_document(document) for document in data["documents"]]
 
 
+@app.get(
+    "/api/patient/{session_id}/reports/extraction",
+    response_model=list[ReportExtraction],
+)
+def get_report_extractions(session_id: str) -> list[ReportExtraction]:
+    directory, data = _session_data(session_id)
+    extracted = []
+    for document in data.get("documents", []):
+        path = directory / document["stored_name"]
+        if path.is_file():
+            preview = extract_report_preview(
+                path, document["document_id"], document["filename"]
+            )
+            override = data.get("report_extractions", {}).get(
+                document["document_id"]
+            )
+            if override is not None:
+                preview["lab_values"] = override
+                preview["extraction_source"] = "corrected"
+            extracted.append(ReportExtraction.model_validate(preview))
+    return extracted
+
+
+@app.put(
+    "/api/patient/{session_id}/reports/{document_id}/extraction",
+    response_model=ReportExtraction,
+)
+def update_report_extraction(
+    session_id: str, document_id: str, update: ReportExtractionUpdate
+) -> ReportExtraction:
+    with locked_session(session_id):
+        directory, data = _session_data(session_id)
+        document = next(
+            (
+                item
+                for item in data.get("documents", [])
+                if item["document_id"] == document_id
+            ),
+            None,
+        )
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        path = directory / document["stored_name"]
+        preview = extract_report_preview(path, document_id, document["filename"])
+        values = [value.model_dump() for value in update.lab_values]
+        data.setdefault("report_extractions", {})[document_id] = values
+        _invalidate_summary(data)
+        save_session(session_id, data)
+        preview["lab_values"] = values
+        preview["extraction_source"] = "corrected"
+        return ReportExtraction.model_validate(preview)
+
+
 @app.delete(
     "/api/patient/{session_id}/documents/{document_id}",
     response_model=list[UploadedDocument],
@@ -367,6 +565,7 @@ def remove_patient_document(
             raise HTTPException(status_code=404, detail="Document not found.")
         stored_path.unlink()
         data["documents"].remove(selected)
+        data.get("report_extractions", {}).pop(document_id, None)
         _invalidate_summary(data)
         save_session(session_id, data)
     return [
@@ -409,8 +608,17 @@ def generate_clinical_summary(
                         response.model_dump(mode="json") for response in responses
                     ],
                     intake_path=intake_path,
-                    documents=data["documents"],
+                    documents=[
+                        {
+                            **document,
+                            "corrected_lab_values": data.get(
+                                "report_extractions", {}
+                            ).get(document["document_id"]),
+                        }
+                        for document in data["documents"]
+                    ],
                     session_directory=directory,
+                    language=data.get("language", "en"),
                 )
             except GeminiConfigurationError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
@@ -421,12 +629,14 @@ def generate_clinical_summary(
         finally:
             intake_path.unlink(missing_ok=True)
 
+        summary.laboratory_findings = _laboratory_findings(directory, data)
         generated_at = utc_now().isoformat()
         summary_data = summary.model_dump(mode="json")
         data["summary"] = summary_data
         data["original_ai_summary"] = summary_data
         data["summary_generated_at"] = generated_at
         data["summary_edited"] = False
+        data["summary_approved"] = False
         data["pdf_filename"] = None
         save_session(session_id, data)
         return _summary_record(data)
@@ -454,10 +664,14 @@ def update_clinical_summary(
         if not data.get("summary"):
             raise HTTPException(status_code=404, detail="Clinical summary not generated.")
         updated_summary = update.summary.model_dump(mode="json")
+        updated_summary["laboratory_findings"] = data["summary"].get(
+            "laboratory_findings", []
+        )
         data["summary"] = updated_summary
         data["summary_edited"] = (
             updated_summary != data["original_ai_summary"]
         )
+        data["summary_approved"] = update.approved
         data["pdf_filename"] = None
         save_session(session_id, data)
         return _summary_record(data)
@@ -471,6 +685,11 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
         directory, data = _session_data(session_id)
         if not data.get("summary"):
             raise HTTPException(status_code=409, detail="Generate a summary first.")
+        if not data.get("summary_approved", False):
+            raise HTTPException(
+                status_code=409,
+                detail="A physician must approve the summary before PDF generation.",
+            )
         filename = f"Clinical_Summary_{session_id}.pdf"
         try:
             build_pdf(
@@ -479,6 +698,8 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
                 consultation_id=session_id,
                 generated_at=data["summary_generated_at"],
                 is_edited=data["summary_edited"],
+                language=data.get("language", "en"),
+                approved=data.get("summary_approved", False),
             )
         except Exception as error:
             logger.error("Clinical summary PDF generation failed.")

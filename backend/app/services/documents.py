@@ -1,5 +1,8 @@
 import zipfile
+import re
+import logging
 from pathlib import Path
+from typing import Any
 
 import pymupdf as fitz
 from docx import Document
@@ -9,6 +12,7 @@ from ..config import MAX_UPLOAD_BYTES
 
 MAX_PDF_PAGES = 100
 MAX_EXTRACTED_CHARACTERS = 20_000
+logger = logging.getLogger(__name__)
 
 
 class InvalidDocumentError(ValueError):
@@ -80,3 +84,76 @@ def bounded_source_text(filename: str, text: str) -> str:
             + "\n[Extracted text truncated due to processing limits.]"
         )
     return f"[SOURCE DOCUMENT: {filename}]\n{text}"
+
+
+LAB_LINE_PATTERN = re.compile(
+    r"(?P<name>[A-Za-z][A-Za-z0-9 /()._-]{1,60}?)"
+    r"\s+(?P<value>\d+(?:\.\d+)?)"
+    r"(?:\s*(?P<unit>%|g/dL|mg/dL|mmol/L|million/µL|million/uL|/µL|/uL|cells/µL|x10\^?9/L|[A-Za-z/%µμ/]+))?"
+    r"(?:\s+(?P<range>\d+(?:\.\d+)?\s*(?:–|-)\s*\d+(?:\.\d+)?(?:\s*[A-Za-z/%µμ/]+)?))?",
+    re.IGNORECASE,
+)
+ABNORMAL_MARKERS = re.compile(r"\b(high|low|abnormal|H|L|\*)\b", re.IGNORECASE)
+
+
+def extract_lab_values(text: str) -> list[dict[str, Any]]:
+    findings = []
+    for line in text.splitlines():
+        match = LAB_LINE_PATTERN.search(line)
+        if not match:
+            continue
+        name = re.sub(r"\s+", " ", match.group("name")).strip(" :")
+        value = match.group("value")
+        unit = match.group("unit") or ""
+        reference_range = match.group("range") or ""
+        findings.append(
+            {
+                "test_name": name,
+                "value": value,
+                "unit": unit,
+                "reference_range": reference_range,
+                "abnormal": bool(
+                    ABNORMAL_MARKERS.search(line)
+                    or _value_outside_range(value, reference_range)
+                ),
+            }
+        )
+    return findings
+
+
+def _value_outside_range(value: str, reference_range: str) -> bool:
+    if not reference_range:
+        return False
+    bounds = re.findall(r"\d+(?:\.\d+)?", reference_range)
+    if len(bounds) != 2:
+        return False
+    try:
+        numeric_value = float(value)
+        return numeric_value < float(bounds[0]) or numeric_value > float(bounds[1])
+    except ValueError:
+        return False
+
+
+def extract_report_preview(document_path: Path, document_id: str, filename: str) -> dict[str, Any]:
+    text = extract_document_text(document_path)
+    processing_status = "processed"
+    if not text and document_path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+        try:
+            import pytesseract
+
+            text = pytesseract.image_to_string(str(document_path), lang="eng+tel")
+        except Exception:
+            logger.warning("OCR could not process uploaded image %s.", filename)
+            text = ""
+            processing_status = "ocr_unavailable"
+    if not text and processing_status == "processed":
+        processing_status = "no_text_detected"
+    bounded = text[:MAX_EXTRACTED_CHARACTERS]
+    return {
+        "document_id": document_id,
+        "filename": filename,
+        "extracted_text": bounded,
+        "lab_values": extract_lab_values(bounded),
+        "processing_status": processing_status,
+        "extraction_source": "automatic",
+    }

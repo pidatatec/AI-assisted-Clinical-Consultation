@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.js";
 
 const STEPS = [
@@ -9,14 +9,191 @@ const STEPS = [
   "AI summary",
   "PDF",
 ];
-const STANDARD_QUESTIONS = [
+const STANDARD_QUESTIONS = {
+  en: [
   "What health problem or symptom is bothering you most?",
   "When did it start, and how long has it been happening?",
   "Are the symptoms continuous or occasional? What makes them better or worse?",
   "What other symptoms have you noticed?",
-];
+  ],
+  te: [
+    "మీకు ఎక్కువగా ఇబ్బంది కలిగిస్తున్న ఆరోగ్య సమస్య లేదా లక్షణం ఏమిటి?",
+    "ఇది ఎప్పుడు ప్రారంభమైంది? ఎంతకాలంగా ఉంది?",
+    "లక్షణాలు నిరంతరంగా ఉన్నాయా లేదా అప్పుడప్పుడు వస్తున్నాయా? ఏవైనా విషయాలు వాటిని తగ్గిస్తున్నాయా లేదా పెంచుతున్నాయా?",
+    "మీరు గమనించిన ఇతర లక్షణాలు ఏమైనా ఉన్నాయా?",
+  ],
+};
 const TODAY = new Date().toISOString().slice(0, 10);
 const TEMPORARY_GEMINI_ERROR_PREFIX = "Gemini temporarily unavailable:";
+const TELUGU = {
+  "Patient details": "రోగి వివరాలు", "Conversation": "సంభాషణ", "Documents": "పత్రాలు",
+  "Review": "సమీక్ష", "AI summary": "AI సారాంశం", "PDF": "PDF",
+  "Clinical documentation draft · Local prototype": "వైద్య పత్రాల ముసాయిదా · స్థానిక నమూనా",
+  "Patient interaction": "రోగి సంభాషణ", "Consultation progress": "సంప్రదింపు పురోగతి",
+  "Gemini is temporarily unavailable.": "Gemini తాత్కాలికంగా అందుబాటులో లేదు.",
+  "Something went wrong.": "ఏదో సమస్య ఏర్పడింది.",
+  "Restoring your local session…": "మీ స్థానిక సెషన్‌ను తిరిగి తెరుస్తోంది…",
+  "The saved session has expired or was deleted. Start a new interaction.": "సేవ్ చేసిన సెషన్ గడువు ముగిసింది లేదా తొలగించబడింది. కొత్త సంప్రదింపును ప్రారంభించండి.",
+  "Could not restore the saved session. Check the backend, then retry.": "సేవ్ చేసిన సెషన్‌ను తిరిగి తెరవలేకపోయాము. బ్యాకెండ్‌ను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+  "Patient intake · Clinical draft": "రోగి వివరాలు · వైద్య ముసాయిదా",
+  "Choose a language, share your health concerns, and prepare an AI-assisted summary for a physician.": "భాషను ఎంచుకుని, మీ ఆరోగ్య సమస్యలను తెలియజేసి, వైద్యుడి కోసం AI సహాయక సారాంశాన్ని సిద్ధం చేయండి.",
+  "Choose a language": "భాషను ఎంచుకోండి", "English consultation": "ఆంగ్లంలో సంప్రదింపు",
+  "Start a new patient interaction": "కొత్త రోగి సంప్రదింపును ప్రారంభించండి",
+  "Retry saved session": "సేవ్ చేసిన సెషన్‌ను మళ్లీ తెరవండి",
+  "Patient data is stored locally for this prototype. A question is sent to Google Gemini only after separate consent; the clinical summary and uploaded documents are sent only after consent at review.": "ఈ నమూనాలో రోగి సమాచారం స్థానికంగా నిల్వ చేయబడుతుంది. ప్రత్యేక సమ్మతి ఇచ్చిన తర్వాతే ప్రశ్న Google Geminiకి పంపబడుతుంది; వైద్య సారాంశం మరియు అప్‌లోడ్ చేసిన పత్రాలు సమీక్ష దశలో సమ్మతి ఇచ్చిన తర్వాతే పంపబడతాయి.",
+  "Loading…": "లోడ్ అవుతోంది…", "Listen": "వినండి",
+  "Patient-reported information": "రోగి తెలిపిన సమాచారం", "Review documents": "పత్రాలను సమీక్షించండి",
+  "Relevant documents and history": "సంబంధిత పత్రాలు మరియు చరిత్ర",
+  "Prepare": "సిద్ధం చేయండి", "Draft summary and PDF for a doctor": "వైద్యుడి కోసం సారాంశం మరియు PDF ముసాయిదా",
+  "Physician review required": "వైద్యుడి సమీక్ష అవసరం",
+  "Step 1 of 6": "6లో దశ 1", "Patient information": "రోగి సమాచారం",
+  "Enter the details available for this consultation. Unknown or unavailable details may be left blank.": "ఈ సంప్రదింపుకు అందుబాటులో ఉన్న వివరాలను నమోదు చేయండి. తెలియని లేదా అందుబాటులో లేని వివరాలను ఖాళీగా ఉంచవచ్చు.",
+  "Patient name": "రోగి పేరు", "Age": "వయస్సు", "Gender": "లింగం",
+  "Contact information": "సంప్రదింపు సమాచారం", "Consultation date": "సంప్రదింపు తేదీ",
+  "Optional": "ఐచ్ఛికం", "Medical history": "వైద్య చరిత్ర",
+  "Existing medical conditions": "ప్రస్తుతం ఉన్న ఆరోగ్య సమస్యలు", "Previous surgeries": "గత శస్త్రచికిత్సలు",
+  "Current medications": "ప్రస్తుతం వాడుతున్న మందులు", "Known allergies": "తెలిసిన అలర్జీలు",
+  "One item per line": "ఒక్కో అంశాన్ని ఒక్కో వరుసలో నమోదు చేయండి",
+  "Leave blank if unknown or not provided": "తెలియకపోతే లేదా అందించకపోతే ఖాళీగా ఉంచండి",
+  "Your statements are retained as provided.": "మీరు తెలిపిన వివరాలు ఉన్నట్లుగానే భద్రపరచబడతాయి.",
+  "Saving…": "సేవ్ చేస్తోంది…", "Continue to questions": "ప్రశ్నలకు కొనసాగండి",
+  "Step 2 of 6": "6లో దశ 2", "Patient conversation": "రోగి సంభాషణ",
+  "Answer one question at a time. You may use voice or text.": "ఒక్కో ప్రశ్నకు సమాధానం ఇవ్వండి. మాటలతో లేదా వచనంగా స్పందించవచ్చు.",
+  "Question": "ప్రశ్న", "of": "లో", "Replay question": "ప్రశ్నను మళ్లీ వినండి",
+  "Pause": "విరామం", "Resume": "కొనసాగించండి", "Mute": "ధ్వనిని ఆపండి",
+  "Unmute": "ధ్వనిని ప్రారంభించండి", "Answer by voice": "మాటలతో సమాధానం ఇవ్వండి",
+  "Start recording": "రికార్డింగ్ ప్రారంభించండి", "Stop recording": "రికార్డింగ్ ఆపండి",
+  "Retry recording": "మళ్లీ రికార్డ్ చేయండి", "Listening…": "వింటోంది…",
+  "AI is speaking…": "AI మాట్లాడుతోంది…", "Preparing audio…": "ఆడియో సిద్ధమవుతోంది…",
+  "Patient response": "రోగి సమాధానం", "Original transcription": "మూల మాటల లిప్యంతరీకరణ",
+  "Record the patient's response in their own words…": "రోగి సమాధానాన్ని వారి మాటల్లో నమోదు చేయండి…",
+  "Patient does not know / answer not provided": "రోగికి తెలియదు / సమాధానం అందించలేదు",
+  "Back to patient details": "రోగి వివరాలకు తిరిగి వెళ్లండి", "Previous": "మునుపటి",
+  "Ask an adaptive follow-up": "అనుసరణ ప్రశ్న అడగండి", "Continue to documents": "పత్రాలకు కొనసాగండి",
+  "Next question": "తదుపరి ప్రశ్న", "No questions are available. Return to patient details and continue again.": "ప్రశ్నలు అందుబాటులో లేవు. రోగి వివరాలకు తిరిగి వెళ్లి మళ్లీ కొనసాగండి.",
+  "Add a doctor/operator question": "వైద్యుడు / నిర్వాహకుడి అదనపు ప్రశ్న",
+  "Enter an additional question": "అదనపు ప్రశ్నను నమోదు చేయండి", "Add question": "ప్రశ్నను జోడించండి",
+  "Ask AI a Question": "AIని ప్రశ్న అడగండి", "Type your question": "మీ ప్రశ్నను నమోదు చేయండి",
+  "Ask using microphone": "మైక్రోఫోన్‌తో ప్రశ్న అడగండి", "Ask AI": "AIని అడగండి",
+  "Your question": "మీ ప్రశ్న", "AI response": "AI సమాధానం",
+  "I agree to send this question to Google Gemini. The response is general information, not a diagnosis or treatment plan.": "ఈ ప్రశ్నను Google Geminiకి పంపడానికి నేను అంగీకరిస్తున్నాను. సమాధానం సాధారణ సమాచారం మాత్రమే; రోగనిర్ధారణ లేదా చికిత్సా ప్రణాళిక కాదు.",
+  "Extracted laboratory findings": "సేకరించిన ప్రయోగశాల ఫలితాలు",
+  "Extraction method": "సేకరణ విధానం", "Automatic": "స్వయంచాలకంగా సేకరించినది",
+  "Corrected": "సరిచేసినది", "Approved by the reviewing physician": "సమీక్షించిన వైద్యుడు ఆమోదించారు",
+  "Approve the summary after reviewing its contents. PDF generation is enabled only after approval.": "సారాంశాన్ని సమీక్షించిన తర్వాత ఆమోదించండి. ఆమోదం తర్వాతే PDF రూపొందించవచ్చు.",
+  "Questions already asked": "ఇప్పటికే అడిగిన ప్రశ్నలు", "Intake appears complete": "ప్రాథమిక వివరాలు పూర్తయ్యాయి",
+  "Step 3 of 6": "6లో దశ 3", "Medical documents": "వైద్య పత్రాలు",
+  "Add reports or images that may be relevant. Files stay in this local session until it is deleted or expires.": "సంబంధిత నివేదికలు లేదా చిత్రాలను జోడించండి. ఈ సెషన్ తొలగించే వరకు లేదా గడువు ముగిసే వరకు ఫైళ్లు స్థానికంగా ఉంటాయి.",
+  "Processing files…": "ఫైళ్లను పరిశీలిస్తోంది…", "Choose medical records": "వైద్య రికార్డులను ఎంచుకోండి",
+  "No documents added. You can continue without attachments.": "పత్రాలు జోడించలేదు. జోడింపులు లేకుండానే కొనసాగవచ్చు.",
+  "Remove": "తొలగించండి", "extracted values": "సేకరించిన విలువలు", "Reference": "సూచన పరిధి",
+  "Abnormal": "అసాధారణం", "No structured laboratory values detected. OCR/text review may be required.": "నిర్మిత ప్రయోగశాల విలువలు గుర్తించబడలేదు. OCR/వచనాన్ని పరిశీలించాల్సి రావచ్చు.",
+  "Edit extracted values": "సేకరించిన విలువలను సవరించండి",   "Save corrections": "దిద్దుబాట్లను సేవ్ చేయండి", "Add lab value": "ప్రయోగశాల విలువను జోడించండి",
+  "Processing status": "ప్రాసెసింగ్ స్థితి", "Automatic extraction": "స్వయంచాలక సేకరణ",
+  "Operator-corrected extraction": "నిర్వాహకుడు సరిచేసిన సేకరణ",
+  "Back to conversation": "సంభాషణకు తిరిగి వెళ్లండి", "Review information": "సమాచారాన్ని సమీక్షించండి",
+  "Step 4 of 6": "6లో దశ 4", "Review before submission": "పంపే ముందు సమీక్షించండి",
+  "Check the collected information and uploaded files. The AI summary remains a draft for physician review.": "సేకరించిన సమాచారం మరియు అప్‌లోడ్ చేసిన ఫైళ్లను తనిఖీ చేయండి. AI సారాంశం వైద్యుడి సమీక్ష కోసం ముసాయిదా మాత్రమే.",
+  "Patient responses": "రోగి సమాధానాలు",
+  "Not provided": "అందించలేదు", "None provided": "ఏవీ అందించలేదు",
+  "Medical conditions": "ఆరోగ్య సమస్యలు", "Consent to external AI processing": "బాహ్య AI ప్రాసెసింగ్‌కు సమ్మతి",
+  "I confirm the patient has been informed that the information and uploaded documents will be sent to Google Gemini using the configured service tier. On the free tier, Google may use submitted content to improve its products.": "రోగి సమాచారం మరియు అప్‌లోడ్ చేసిన పత్రాలు Google Geminiకి పంపబడతాయని రోగికి తెలియజేశామని ధృవీకరిస్తున్నాను. ఉచిత సేవా స్థాయిలో, Google తన ఉత్పత్తులను మెరుగుపరచడానికి సమర్పించిన సమాచారాన్ని ఉపయోగించవచ్చు.",
+  "Back to documents": "పత్రాలకు తిరిగి వెళ్లండి", "Generating draft…": "ముసాయిదాను రూపొందిస్తోంది…",
+  "Generate AI clinical summary": "AI వైద్య సారాంశాన్ని రూపొందించండి",
+  "Step 5 of 6": "6లో దశ 5", "AI clinical summary": "AI వైద్య సారాంశం",
+  "Review the generated draft carefully. Patient information and original answers remain separately stored.": "రూపొందించిన ముసాయిదాను జాగ్రత్తగా సమీక్షించండి. రోగి సమాచారం మరియు అసలు సమాధానాలు విడిగా నిల్వ చేయబడతాయి.",
+  "Edited draft — changes are visibly marked": "సవరించిన ముసాయిదా — మార్పులు స్పష్టంగా గుర్తించబడ్డాయి",
+  "AI-generated draft — not yet reviewed by a doctor": "AI రూపొందించిన ముసాయిదా — వైద్యుడు ఇంకా సమీక్షించలేదు",
+  "Chief complaints": "ప్రధాన ఫిర్యాదులు", "History of present illness": "ప్రస్తుత అనారోగ్య చరిత్ర",
+  "Associated symptoms": "సంబంధిత లక్షణాలు", "Relevant medical history": "సంబంధిత వైద్య చరిత్ర",
+  "Previous investigation reports": "మునుపటి పరీక్ష నివేదికలు", "Source document": "మూల పత్రం",
+  "Findings": "నివేదికలోని ఫలితాలు", "Test values / units": "పరీక్ష విలువలు / యూనిట్లు",
+  "AI-generated clinical summary": "AI రూపొందించిన వైద్య సారాంశం",
+  "Editable text · Review all changes before creating the PDF": "సవరించగల వచనం · PDF రూపొందించే ముందు మార్పులను సమీక్షించండి",
+  "Manual edits": "మాన్యువల్ సవరణలు",   "Missing or unavailable information": "లేని లేదా అందుబాటులో లేని సమాచారం",
+  "This is an AI-generated draft, not a confirmed diagnosis or prescription. A qualified physician must review and correct it before clinical use.": "ఇది AI రూపొందించిన ముసాయిదా మాత్రమే; నిర్ధారిత రోగనిర్ధారణ లేదా మందుల చీటీ కాదు. వైద్య వినియోగానికి ముందు అర్హత కలిగిన వైద్యుడు సమీక్షించి సరిచేయాలి.",
+  "Back to patient review": "రోగి సమీక్షకు తిరిగి వెళ్లండి", "Regenerate": "మళ్లీ రూపొందించండి",
+  "Save edits": "సవరణలను సేవ్ చేయండి", "Create PDF": "PDF రూపొందించండి",
+  "Gender not provided": "లింగ వివరాలు అందించలేదు", "No reports supplied or findings identified.": "నివేదికలు అందించలేదు లేదా ఫలితాలు గుర్తించలేదు.",
+  "Regenerating will replace the current edited summary. Continue?": "మళ్లీ రూపొందిస్తే ప్రస్తుత సవరించిన సారాంశం మారుతుంది. కొనసాగించాలా?",
+  "Step 6 of 6": "6లో దశ 6", "PDF preview and download": "PDF ప్రివ్యూ మరియు డౌన్‌లోడ్",
+  "The PDF contains the current summary approved by the reviewing physician.": "ఈ PDFలో సమీక్షించిన వైద్యుడు ఆమోదించిన ప్రస్తుత సారాంశం ఉంది.",
+  "PDF generated successfully": "PDF విజయవంతంగా రూపొందించబడింది", "Download PDF": "PDF డౌన్‌లోడ్ చేయండి",
+  "Clinical summary PDF preview": "వైద్య సారాంశం PDF ప్రివ్యూ", "Back to summary": "సారాంశానికి తిరిగి వెళ్లండి",
+  "Delete session data": "సెషన్ సమాచారాన్ని తొలగించండి",
+  "Delete this session and its locally stored documents and PDF?": "ఈ సెషన్‌తో పాటు స్థానికంగా నిల్వ చేసిన పత్రాలు మరియు PDFను తొలగించాలా?",
+  "Local session ID:": "స్థానిక సెషన్ గుర్తింపు:", "AI-generated summaries are drafts for qualified physician review. This prototype is not a diagnostic service and is not production or regulatory compliant.": "AI రూపొందించిన సారాంశాలు అర్హత కలిగిన వైద్యుడి సమీక్ష కోసం ముసాయిదాలు మాత్రమే. ఈ నమూనా రోగనిర్ధారణ సేవ కాదు; ఉత్పత్తి లేదా నియంత్రణ అనుగుణత కలిగిన వ్యవస్థ కూడా కాదు.",
+  "Voice recognition is not supported by this browser.": "ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు.",
+  "Speech synthesis is not supported by this browser.": "ఈ బ్రౌజర్‌లో మాటల సంశ్లేషణ అందుబాటులో లేదు.",
+  "A Telugu voice is not available on this device.": "ఈ పరికరంలో తెలుగు స్వరం అందుబాటులో లేదు.",
+  "An English voice is not available on this device.": "ఈ పరికరంలో ఆంగ్ల స్వరం అందుబాటులో లేదు.",
+  "The question could not be played.": "ప్రశ్నను వినిపించలేకపోయాము.",
+  "Microphone permission was denied. Allow microphone access and retry.": "మైక్రోఫోన్ అనుమతి నిరాకరించబడింది. అనుమతి ఇచ్చి మళ్లీ ప్రయత్నించండి.",
+  "Recording failed. Please retry or type your response.": "రికార్డింగ్ విఫలమైంది. మళ్లీ ప్రయత్నించండి లేదా సమాధానాన్ని టైప్ చేయండి.",
+  "The request could not be completed. Please retry.": "అభ్యర్థనను పూర్తి చేయలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "AI service is unavailable. Your saved information is unchanged; retry later.": "AI సేవ అందుబాటులో లేదు. మీ సమాచారం అలాగే భద్రంగా ఉంది; తర్వాత మళ్లీ ప్రయత్నించండి.",
+  "AI could not complete this request. Please retry.": "AI ఈ అభ్యర్థనను పూర్తి చేయలేకపోయింది. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "Saved session was not found.": "సేవ్ చేసిన సెషన్ కనబడలేదు.",
+  "The uploaded file is invalid or unsupported.": "అప్‌లోడ్ చేసిన ఫైల్ చెల్లదు లేదా మద్దతు లేదు.",
+  "An uploaded file exceeds the allowed size.": "అప్‌లోడ్ చేసిన ఫైల్ అనుమతించిన పరిమాణాన్ని మించింది.",
+  "Patient consent is required before AI processing.": "AI ప్రాసెసింగ్‌కు ముందు రోగి సమ్మతి అవసరం.",
+  "Question generation failed. Please retry.": "ప్రశ్నను రూపొందించలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "The next question could not be generated. Please retry.": "తదుపరి ప్రశ్నను రూపొందించలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "The patient question could not be answered. Please retry.": "రోగి ప్రశ్నకు సమాధానం ఇవ్వలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "AI-generated health information is general and does not replace a clinician. It cannot diagnose, prescribe medicines, or recommend a dose.": "AI ఆరోగ్య సమాచారం సాధారణమైనది; వైద్యుడి సలహాకు ప్రత్యామ్నాయం కాదు. ఇది రోగనిర్ధారణ, మందుల సూచన లేదా మోతాదు సిఫారసు చేయదు.",
+  "Response": "సమాధానం", "Speaking": "మాట్లాడుతోంది", "Voice unavailable": "స్వరం అందుబాటులో లేదు",
+  "Text input remains available.": "వచనంగా సమాధానం ఇవ్వవచ్చు.",
+  "Please complete this field.": "దయచేసి ఈ వివరాన్ని నమోదు చేయండి.",
+  "Workflow overview": "సంప్రదింపు విధానం",
+  "A clearer starting point for every consultation.": "ప్రతి సంప్రదింపుకు స్పష్టమైన ప్రారంభం.",
+  "Patient statements": "రోగి తెలిపిన విషయాలు", "AI observations": "AI పరిశీలనలు",
+  "AI observations from uploaded reports": "అప్‌లోడ్ చేసిన నివేదికలపై AI పరిశీలనలు",
+  "Doctor remarks": "వైద్యుడి వ్యాఖ్యలు",
+  "Doctor remarks are entered by the reviewing clinician.": "సమీక్షిస్తున్న వైద్యుడు తన వ్యాఖ్యలను ఇక్కడ నమోదు చేయవచ్చు.",
+  "Test name": "పరీక్ష పేరు", "Value": "విలువ", "Unit": "యూనిట్", "Reference range": "సూచన పరిధి",
+  "Cancel": "రద్దు చేయండి", "Processed": "ప్రాసెస్ చేయబడింది",
+  "processed": "ప్రాసెస్ చేయబడింది", "no_text_detected": "వచనం గుర్తించబడలేదు",
+  "ocr_unavailable": "OCR అందుబాటులో లేదు",
+  "A new AI-generated draft is ready for review.": "కొత్త AI ముసాయిదా సమీక్షకు సిద్ధంగా ఉంది.",
+  "Manual edits saved.": "మాన్యువల్ సవరణలు సేవ్ అయ్యాయి.", "Summary saved.": "సారాంశం సేవ్ అయ్యింది.",
+  "English": "ఆంగ్లం", "తెలుగు": "తెలుగు",
+  "Uploaded documents": "అప్‌లోడ్ చేసిన పత్రాలు",
+  "Extracted report preview": "సేకరించిన నివేదిక ప్రివ్యూ",
+  "Remove document": "పత్రాన్ని తొలగించండి",
+  "Replay answer": "సమాధానాన్ని మళ్లీ వినండి",
+  "Telugu": "తెలుగు", "Allergy": "అలర్జీ",
+  "PDF, DOCX, TXT, JPG, JPEG, or PNG · 15 MB per file · up to 10 files": "PDF, DOCX, TXT, JPG, JPEG లేదా PNG · ఒక్కో ఫైల్‌కు 15 MB · గరిష్ఠంగా 10 ఫైళ్లు",
+  "No speech was detected. Try again or type your response.": "మాటలు గుర్తించబడలేదు. మళ్లీ ప్రయత్నించండి లేదా సమాధానాన్ని టైప్ చేయండి.",
+  "The microphone could not be accessed. Check its connection and permission.": "మైక్రోఫోన్‌ను ఉపయోగించలేకపోయాము. దాని అనుసంధానం మరియు అనుమతిని తనిఖీ చేయండి.",
+};
+
+function tr(language, english) {
+  return language === "te" ? TELUGU[english] || english : english;
+}
+
+function localizedError(error, language) {
+  if (language !== "te") return error?.message || "Request failed.";
+  if (error?.status === 503) return tr(language, "AI service is unavailable. Your saved information is unchanged; retry later.");
+  if (error?.status === 502) return tr(language, "AI could not complete this request. Please retry.");
+  if (error?.status === 404) return tr(language, "Saved session was not found.");
+  if (error?.status === 400 && /consent/i.test(error.message || "")) return tr(language, "Patient consent is required before AI processing.");
+  if (error?.status === 413) return tr(language, "An uploaded file exceeds the allowed size.");
+  if (error?.status === 415) return tr(language, "The uploaded file is invalid or unsupported.");
+  return tr(language, "The request could not be completed. Please retry.");
+}
+
+function localizedRecognitionError(code, language) {
+  if (code === "not-allowed" || code === "service-not-allowed") {
+    return tr(language, "Microphone permission was denied. Allow microphone access and retry.");
+  }
+  if (code === "no-speech") {
+    return tr(language, "No speech was detected. Try again or type your response.");
+  }
+  if (code === "audio-capture") {
+    return tr(language, "The microphone could not be accessed. Check its connection and permission.");
+  }
+  return tr(language, "Recording failed. Please retry or type your response.");
+}
 const EMPTY_FORM = {
   name: "",
   age: "",
@@ -68,9 +245,17 @@ function informationFromForm(form) {
 export default function App() {
   const [page, setPage] = useState("home");
   const [sessionId, setSessionId] = useState("");
+  const [language, setLanguage] = useState(
+    () => window.localStorage.getItem("patientLanguage") || "en",
+  );
+  const changeLanguage = (selectedLanguage) => {
+    window.localStorage.setItem("patientLanguage", selectedLanguage);
+    setLanguage(selectedLanguage);
+  };
   const [information, setInformation] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [responses, setResponses] = useState([]);
+  const [patientQuestions, setPatientQuestions] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [summaryRecord, setSummaryRecord] = useState(null);
   const [pdfUrl, setPdfUrl] = useState("");
@@ -102,9 +287,11 @@ export default function App() {
     try {
       const saved = await api.getInformation(savedId);
       setSessionId(savedId);
+      changeLanguage(saved.language || "en");
       setInformation(saved.information);
       setForm(formFromInformation(saved.information));
       setResponses(saved.responses || []);
+      setPatientQuestions(saved.patient_questions || []);
       setDocuments(saved.documents || []);
       setSummaryRecord(saved.summary || null);
       setPage(saved.summary ? "summary" : saved.information ? "conversation" : "information");
@@ -112,10 +299,10 @@ export default function App() {
       if (requestError.status === 404) {
         sessionStorage.removeItem("patientSessionId");
         setSessionId("");
-        setNotice("The saved session has expired or was deleted. Start a new interaction.");
+        setNotice(tr(language, "The saved session has expired or was deleted. Start a new interaction."));
       } else {
         setSessionId(savedId);
-        setError(`Could not restore the saved session. Check the backend, then retry. ${requestError.message}`);
+        setError(localizedError(requestError, language));
       }
     } finally {
       setBusy(false);
@@ -133,23 +320,29 @@ export default function App() {
     }
   }, []);
 
-  async function beginSession() {
+  useEffect(() => {
+    document.documentElement.lang = language === "te" ? "te" : "en";
+  }, [language]);
+
+  async function beginSession(selectedLanguage) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const created = await api.createSession();
+      const created = await api.createSession(selectedLanguage);
+      changeLanguage(selectedLanguage);
       sessionStorage.setItem("patientSessionId", created.session_id);
       setSessionId(created.session_id);
       setInformation(null);
       setResponses([]);
+      setPatientQuestions([]);
       setDocuments([]);
       setSummaryRecord(null);
       setPdfUrl("");
       setConsent(false);
       setPage("information");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, selectedLanguage));
     } finally {
       setBusy(false);
     }
@@ -168,11 +361,15 @@ export default function App() {
       setResponses((current) =>
         current.length
           ? current
-          : STANDARD_QUESTIONS.map((question) => ({ question, answer: "" })),
+          : STANDARD_QUESTIONS[language].map((question) => ({
+              question,
+              answer: "",
+              original_transcription: "",
+            })),
       );
       setPage("conversation");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
@@ -184,13 +381,13 @@ export default function App() {
     try {
       const normalized = responses.map((response) => ({
         ...response,
-        answer: response.answer.trim() || "Not provided",
+        answer: response.answer.trim() || tr(language, "Not provided"),
       }));
       await api.saveResponses(sessionId, normalized);
       setResponses(normalized);
       setPage("documents");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
@@ -206,7 +403,7 @@ export default function App() {
         sessionId,
         responses.map((response) => ({
           ...response,
-          answer: response.answer.trim() || "Not provided",
+          answer: response.answer.trim() || tr(language, "Not provided"),
         })),
       );
       setResponses(saved.responses);
@@ -215,7 +412,7 @@ export default function App() {
       setPdfUrl("");
       setPage("summary");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
@@ -228,32 +425,32 @@ export default function App() {
       const generated = await api.generateSummary(sessionId);
       setSummaryRecord(generated);
       setPdfUrl("");
-      setNotice("A new AI-generated draft is ready for review.");
+      setNotice(tr(language, "A new AI-generated draft is ready for review."));
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
   }
 
-  async function saveEditedSummary(updatedSummary) {
+  async function saveEditedSummary(updatedSummary, approved = false) {
     setBusy(true);
     setError("");
     try {
-      const saved = await api.updateSummary(sessionId, updatedSummary);
+      const saved = await api.updateSummary(sessionId, updatedSummary, approved);
       setSummaryRecord(saved);
-      setNotice(saved.is_edited ? "Manual edits saved." : "Summary saved.");
+      setNotice(tr(language, saved.is_edited ? "Manual edits saved." : "Summary saved."));
       return true;
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
       return false;
     } finally {
       setBusy(false);
     }
   }
 
-  async function makePdf(updatedSummary) {
-    const saved = await saveEditedSummary(updatedSummary);
+  async function makePdf(updatedSummary, approved) {
+    const saved = await saveEditedSummary(updatedSummary, approved);
     if (!saved) return;
     setBusy(true);
     setError("");
@@ -262,14 +459,14 @@ export default function App() {
       setPdfUrl(pdf.download_url);
       setPage("pdf");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
   }
 
   async function endSession() {
-    if (!window.confirm("Delete this session and its locally stored documents and PDF?")) {
+    if (!window.confirm(tr(language, "Delete this session and its locally stored documents and PDF?"))) {
       return;
     }
     setBusy(true);
@@ -280,19 +477,20 @@ export default function App() {
       setSessionId("");
       setInformation(null);
       setResponses([]);
+      setPatientQuestions([]);
       setDocuments([]);
       setSummaryRecord(null);
       setPdfUrl("");
       setPage("home");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
   }
 
   if (!restoreChecked) {
-    return <main className="loading-screen">Restoring your local session…</main>;
+    return <main className="loading-screen">{tr(language, "Restoring your local session…")}</main>;
   }
 
   return (
@@ -307,13 +505,13 @@ export default function App() {
           }}
         >
           <span className="brand-mark" aria-hidden="true">C</span>
-          <span>CareNote <small>Patient interaction</small></span>
+          <span>CareNote <small>{tr(language, "Patient interaction")}</small></span>
         </a>
-        <div className="header-note">Clinical documentation draft · Local prototype</div>
+        <div className="header-note">{tr(language, "Clinical documentation draft · Local prototype")}</div>
       </header>
 
       {page !== "home" && (
-        <nav className="stepper" aria-label="Consultation progress">
+        <nav className="stepper" aria-label={tr(language, "Consultation progress")}>
           {STEPS.map((step, index) => (
             <div
               className={`step ${index === activeStep ? "active" : ""} ${index < activeStep ? "complete" : ""}`}
@@ -321,7 +519,7 @@ export default function App() {
               aria-current={index === activeStep ? "step" : undefined}
             >
               <span className="step-number">{index < activeStep ? "✓" : index + 1}</span>
-              <span>{step}</span>
+              <span>{tr(language, step)}</span>
             </div>
           ))}
         </nav>
@@ -332,8 +530,8 @@ export default function App() {
           <div className="alert alert-error" role="alert">
             <strong>
               {isTemporaryGeminiUnavailable
-                ? "Gemini is temporarily unavailable."
-                : "Something went wrong."}
+                ? tr(language, "Gemini is temporarily unavailable.")
+                : tr(language, "Something went wrong.")}
             </strong>{" "}
             {isTemporaryGeminiUnavailable
               ? error.slice(TEMPORARY_GEMINI_ERROR_PREFIX.length).trim()
@@ -347,6 +545,8 @@ export default function App() {
             busy={busy}
             hasSavedSession={Boolean(sessionId)}
             onStart={sessionId ? () => restoreSession(sessionId) : beginSession}
+            language={language}
+            setLanguage={changeLanguage}
           />
         )}
         {page === "information" && (
@@ -354,6 +554,7 @@ export default function App() {
             form={form}
             setForm={setForm}
             busy={busy}
+            language={language}
             onContinue={saveInformationAndContinue}
           />
         )}
@@ -361,6 +562,10 @@ export default function App() {
           <ConversationPage
             responses={responses}
             setResponses={setResponses}
+            patientQuestions={patientQuestions}
+            setPatientQuestions={setPatientQuestions}
+            sessionId={sessionId}
+            language={language}
             busy={busy}
             onBack={() => setPage("information")}
             onContinue={saveResponsesAndContinue}
@@ -374,6 +579,7 @@ export default function App() {
             busy={busy}
             setBusy={setBusy}
             setError={setError}
+            language={language}
             onBack={() => setPage("conversation")}
             onContinue={() => setPage("review")}
           />
@@ -382,6 +588,7 @@ export default function App() {
           <ReviewPage
             information={information}
             responses={responses}
+            language={language}
             documents={documents}
             consent={consent}
             setConsent={setConsent}
@@ -393,6 +600,7 @@ export default function App() {
         {page === "summary" && summaryRecord && (
           <SummaryPage
             record={summaryRecord}
+            language={language}
             busy={busy}
             onBack={() => setPage("review")}
             onRegenerate={regenerateSummary}
@@ -404,18 +612,18 @@ export default function App() {
           <PdfPage
             sessionId={sessionId}
             pdfUrl={pdfUrl}
+            language={language}
             busy={busy}
             onBack={() => setPage("summary")}
             onDeleteSession={endSession}
           />
         )}
         {sessionId && page !== "home" && (
-          <p className="session-note">Local session ID: <code>{sessionId}</code></p>
+          <p className="session-note">{tr(language, "Local session ID:")} <code>{sessionId}</code></p>
         )}
       </main>
       <footer className="site-footer">
-        AI-generated summaries are drafts for qualified physician review. This prototype
-        is not a diagnostic service and is not production or regulatory compliant.
+        {tr(language, "AI-generated summaries are drafts for qualified physician review. This prototype is not a diagnostic service and is not production or regulatory compliant.")}
       </footer>
     </div>
   );
@@ -431,75 +639,105 @@ function PageHeading({ eyebrow, title, description }) {
   );
 }
 
-function HomePage({ busy, hasSavedSession, onStart }) {
+function HomePage({ busy, hasSavedSession, onStart, language, setLanguage }) {
+  const te = language === "te";
   return (
     <section className="hero-card">
       <div className="hero-copy">
-        <span className="eyebrow">Patient intake · Clinical draft</span>
-        <h1>A clearer starting point for every consultation.</h1>
+        <span className="eyebrow">{te ? "రోగి సమాచార సేకరణ" : "Patient intake · Clinical draft"}</span>
+        <h1>{te ? "ప్రతి సంప్రదింపుకు స్పష్టమైన ప్రారంభం." : "A clearer starting point for every consultation."}</h1>
         <p>
-          Collect a patient’s own account, review supporting records, and prepare
-          an AI-assisted summary for a physician to review.
+          {te
+            ? "భాషను ఎంచుకుని, మీ ఆరోగ్య సమస్యను మీ మాటల్లో చెప్పండి."
+            : "Choose a language, share your health concerns, and prepare an AI-assisted summary for a physician."}
         </p>
-        <button className="button button-primary button-large" onClick={onStart} disabled={busy}>
-          {busy ? "Loading…" : hasSavedSession ? "Retry saved session" : "Start a new patient interaction"}
+        {!hasSavedSession && (
+          <div className="language-options" role="radiogroup" aria-label={tr(language, "Choose a language")}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={language === "en"}
+              className={`language-option ${language === "en" ? "selected" : ""}`}
+              onClick={() => setLanguage("en")}
+            >
+              <b>{tr(language, "English")}</b><small>{tr(language, "English consultation")}</small>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={language === "te"}
+              className={`language-option ${language === "te" ? "selected" : ""}`}
+              onClick={() => setLanguage("te")}
+            >
+              <b>తెలుగు</b><small>తెలుగు సంప్రదింపు</small>
+            </button>
+          </div>
+        )}
+        <button
+          className="button button-primary button-large"
+          onClick={() => hasSavedSession ? onStart() : onStart(language)}
+          disabled={busy}
+        >
+          {busy
+            ? (te ? "లోడ్ అవుతోంది…" : "Loading…")
+            : hasSavedSession
+              ? (te ? "సేవ్ చేసిన సెషన్‌ను తెరవండి" : "Retry saved session")
+              : (te ? "సంప్రదింపును ప్రారంభించండి" : "Start a new patient interaction")}
           <span aria-hidden="true">→</span>
         </button>
-        <p className="privacy-note">
-          Patient data is stored locally for this prototype. Information is sent to
-          Google Gemini only after consent at the review step.
-        </p>
+        <p className="privacy-note">{tr(language, "Patient data is stored locally for this prototype. A question is sent to Google Gemini only after separate consent; the clinical summary and uploaded documents are sent only after consent at review.")}</p>
       </div>
-      <div className="hero-side" aria-label="Workflow overview">
-        <div className="workflow-item"><span>01</span><div><b>Listen</b><small>Patient-reported information</small></div></div>
-        <div className="workflow-item"><span>02</span><div><b>Review</b><small>Relevant documents and history</small></div></div>
-        <div className="workflow-item"><span>03</span><div><b>Prepare</b><small>Draft summary and PDF for a doctor</small></div></div>
-        <div className="draft-badge"><span aria-hidden="true">✦</span> Physician review required</div>
+      <div className="hero-side" aria-label={tr(language, "Workflow overview")}>
+        <div className="workflow-item"><span>01</span><div><b>{tr(language, "Listen")}</b><small>{tr(language, "Patient-reported information")}</small></div></div>
+        <div className="workflow-item"><span>02</span><div><b>{tr(language, "Review documents")}</b><small>{tr(language, "Relevant documents and history")}</small></div></div>
+        <div className="workflow-item"><span>03</span><div><b>{tr(language, "Prepare")}</b><small>{tr(language, "Draft summary and PDF for a doctor")}</small></div></div>
+        <div className="draft-badge"><span aria-hidden="true">✦</span> {tr(language, "Physician review required")}</div>
       </div>
     </section>
   );
 }
 
-function InformationPage({ form, setForm, busy, onContinue }) {
+function InformationPage({ form, setForm, busy, language, onContinue }) {
   const update = (field) => (event) =>
     setForm((current) => ({ ...current, [field]: event.target.value }));
+  const invalidMessage = tr(language, "Please complete this field.");
   return (
     <section className="content-card">
       <PageHeading
-        eyebrow="Step 1 of 6"
-        title="Patient information"
-        description="Enter the details available for this consultation. Unknown or unavailable details may be left blank."
+        eyebrow={tr(language, "Step 1 of 6")}
+        title={tr(language, "Patient information")}
+        description={tr(language, "Enter the details available for this consultation. Unknown or unavailable details may be left blank.")}
       />
       <form className="form-grid" onSubmit={onContinue}>
         <label className="field">
-          <span>Patient name <b aria-hidden="true">*</b></span>
-          <input required maxLength="120" value={form.name} onChange={update("name")} autoComplete="name" />
+          <span>{tr(language, "Patient name")} <b aria-hidden="true">*</b></span>
+          <input required maxLength="120" value={form.name} onChange={update("name")} autoComplete="name" onInvalid={(event) => event.currentTarget.setCustomValidity(invalidMessage)} onInput={(event) => event.currentTarget.setCustomValidity("")} />
         </label>
         <label className="field">
-          <span>Age <small>Optional</small></span>
+          <span>{tr(language, "Age")} <small>{tr(language, "Optional")}</small></span>
           <input type="number" min="0" max="130" value={form.age} onChange={update("age")} />
         </label>
         <label className="field">
-          <span>Gender <small>Optional</small></span>
+          <span>{tr(language, "Gender")} <small>{tr(language, "Optional")}</small></span>
           <input maxLength="80" value={form.gender} onChange={update("gender")} />
         </label>
         <label className="field">
-          <span>Contact information <small>Optional</small></span>
+          <span>{tr(language, "Contact information")} <small>{tr(language, "Optional")}</small></span>
           <input maxLength="200" value={form.contact_information} onChange={update("contact_information")} autoComplete="tel" />
         </label>
         <label className="field">
-          <span>Consultation date</span>
-          <input type="date" required value={form.consultation_date} onChange={update("consultation_date")} />
+          <span>{tr(language, "Consultation date")}</span>
+          <input type="date" required value={form.consultation_date} onChange={update("consultation_date")} onInvalid={(event) => event.currentTarget.setCustomValidity(invalidMessage)} onInput={(event) => event.currentTarget.setCustomValidity("")} />
         </label>
-        <div className="form-divider"><span>Medical history</span></div>
-        <TextListField label="Existing medical conditions" value={form.medical_conditions} onChange={update("medical_conditions")} />
-        <TextListField label="Previous surgeries" value={form.previous_surgeries} onChange={update("previous_surgeries")} />
-        <TextListField label="Current medications" value={form.current_medications} onChange={update("current_medications")} />
-        <TextListField label="Known allergies" value={form.known_allergies} onChange={update("known_allergies")} />
+        <div className="form-divider"><span>{tr(language, "Medical history")}</span></div>
+        <TextListField language={language} label={tr(language, "Existing medical conditions")} value={form.medical_conditions} onChange={update("medical_conditions")} />
+        <TextListField language={language} label={tr(language, "Previous surgeries")} value={form.previous_surgeries} onChange={update("previous_surgeries")} />
+        <TextListField language={language} label={tr(language, "Current medications")} value={form.current_medications} onChange={update("current_medications")} />
+        <TextListField language={language} label={tr(language, "Known allergies")} value={form.known_allergies} onChange={update("known_allergies")} />
         <div className="form-actions full-width">
-          <span className="muted">Your statements are retained as provided.</span>
+          <span className="muted">{tr(language, "Your statements are retained as provided.")}</span>
           <button className="button button-primary" type="submit" disabled={busy}>
-            {busy ? "Saving…" : "Continue to questions"}
+            {busy ? tr(language, "Saving…") : tr(language, "Continue to questions")}
           </button>
         </div>
       </form>
@@ -507,101 +745,392 @@ function InformationPage({ form, setForm, busy, onContinue }) {
   );
 }
 
-function TextListField({ label, value, onChange }) {
+function TextListField({ label, value, onChange, language }) {
   return (
     <label className="field">
-      <span>{label} <small>One item per line</small></span>
-      <textarea rows="3" value={value} onChange={onChange} placeholder="Leave blank if unknown or not provided" />
+      <span>{label} <small>{tr(language, "One item per line")}</small></span>
+      <textarea rows="3" value={value} onChange={onChange} placeholder={tr(language, "Leave blank if unknown or not provided")} />
     </label>
   );
 }
 
-function ConversationPage({ responses, setResponses, busy, onBack, onContinue }) {
+function ConversationPage({
+  responses,
+  setResponses,
+  patientQuestions,
+  setPatientQuestions,
+  sessionId,
+  language,
+  busy,
+  onBack,
+  onContinue,
+}) {
   const [index, setIndex] = useState(0);
   const [newQuestion, setNewQuestion] = useState("");
-  const current = responses[index] || { question: "", answer: "" };
+  const [recordingMode, setRecordingMode] = useState("");
+  const [speechError, setSpeechError] = useState("");
+  const [muted, setMuted] = useState(false);
+  const [speechState, setSpeechState] = useState("idle");
+  const [intakeComplete, setIntakeComplete] = useState(false);
+  const [patientQuestionText, setPatientQuestionText] = useState("");
+  const [askingPatientQuestion, setAskingPatientQuestion] = useState(false);
+  const [patientQuestionConsent, setPatientQuestionConsent] = useState(false);
+  const recognitionRef = useRef(null);
+  const current = responses[index] || { question: "", answer: "", original_transcription: "" };
+  const te = language === "te";
   const updateAnswer = (answer) => {
     setResponses((items) =>
       items.map((item, itemIndex) => itemIndex === index ? { ...item, answer } : item),
     );
   };
+  const updateOriginalTranscription = (original_transcription) => {
+    setResponses((items) =>
+      items.map((item, itemIndex) => itemIndex === index
+        ? { ...item, original_transcription }
+        : item),
+    );
+  };
+
+  async function speakText(text) {
+    if (!text || muted) return;
+    if (!("speechSynthesis" in window) || !window.SpeechSynthesisUtterance) {
+      setSpeechError(tr(language, "Speech synthesis is not supported by this browser."));
+      setSpeechState("idle");
+      return;
+    }
+    const synthesis = window.speechSynthesis;
+    setSpeechError("");
+    setSpeechState("loading");
+    synthesis.cancel();
+    let voices = synthesis.getVoices();
+    if (!voices.length) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          synthesis.removeEventListener?.("voiceschanged", finish);
+          resolve();
+        };
+        synthesis.addEventListener?.("voiceschanged", finish);
+        window.setTimeout(finish, 1000);
+      });
+      voices = synthesis.getVoices();
+    }
+    const requiredPrefix = te ? "te" : "en";
+    const compatible = voices.filter((voice) =>
+      voice.lang?.toLowerCase().startsWith(requiredPrefix),
+    );
+    if (!compatible.length) {
+      setSpeechError(tr(language, te
+        ? "A Telugu voice is not available on this device."
+        : "An English voice is not available on this device."));
+      setSpeechState("idle");
+      return;
+    }
+    const preferredLocale = te ? "te-IN" : "en-US";
+    const voice = compatible.find((item) => item.lang?.toLowerCase() === preferredLocale.toLowerCase())
+      || compatible[0];
+    const utterance = new window.SpeechSynthesisUtterance(text);
+    utterance.lang = voice.lang;
+    utterance.voice = voice;
+    utterance.rate = 0.92;
+    utterance.onstart = () => setSpeechState("speaking");
+    utterance.onend = () => setSpeechState("idle");
+    utterance.onerror = () => {
+      setSpeechError(tr(language, "The question could not be played."));
+      setSpeechState("idle");
+    };
+    synthesis.speak(utterance);
+  }
+
+  useEffect(() => {
+    if (current.question && !muted) speakText(current.question);
+  }, [index, current.question, language, muted]);
+
+  async function formatAnswer(rawText) {
+    if (!rawText.trim()) return;
+    try {
+      const formatted = await api.punctuate(rawText, language);
+      updateAnswer(formatted.formatted_text);
+    } catch (requestError) {
+      setSpeechError(localizedError(requestError, language));
+      updateAnswer(rawText);
+    }
+  }
+
+  function startRecording(mode) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechError(tr(language, "Voice recognition is not supported by this browser."));
+      return;
+    }
+    setSpeechError("");
+    const recognition = new SpeechRecognition();
+    recognition.lang = te ? "te-IN" : "en-US";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    let transcript = "";
+    recognition.onresult = (event) => {
+      transcript = Array.from(event.results)
+        .map((result) => result[0].transcript)
+        .join(" ")
+        .trim();
+      if (mode === "answer") {
+        updateOriginalTranscription(transcript);
+        updateAnswer(transcript);
+      } else {
+        setPatientQuestionText(transcript);
+      }
+    };
+    recognition.onerror = (event) => {
+      setRecordingMode("");
+      setSpeechError(localizedRecognitionError(event.error, language));
+    };
+    recognition.onend = () => {
+      setRecordingMode("");
+      if (mode === "answer" && transcript) formatAnswer(transcript);
+    };
+    try {
+      recognition.start();
+      recognitionRef.current = recognition;
+      setRecordingMode(mode);
+    } catch {
+      setRecordingMode("");
+      setSpeechError(tr(language, "Recording failed. Please retry or type your response."));
+    }
+  }
+
+  async function requestNextQuestion() {
+    try {
+      const normalized = responses.map((response) => ({
+        ...response,
+        answer: response.answer.trim() || tr(language, "Not provided"),
+      }));
+      const saved = await api.saveResponses(sessionId, normalized);
+      setResponses(saved.responses);
+      const next = await api.nextQuestion(sessionId, language);
+      if (next.enough_information) {
+        setIntakeComplete(true);
+      } else {
+        setResponses((items) => [
+          ...items,
+          { question: next.question, answer: "", original_transcription: "" },
+        ]);
+        setIndex(saved.responses.length);
+      }
+    } catch (requestError) {
+      setSpeechError(localizedError(requestError, language));
+    }
+  }
+
   const addQuestion = () => {
     const question = newQuestion.trim();
     if (!question) return;
-    setResponses((items) => [...items, { question, answer: "" }]);
+    setResponses((items) => [
+      ...items,
+      { question, answer: "", original_transcription: "" },
+    ]);
     setIndex(responses.length);
     setNewQuestion("");
   };
+
+  async function askPatientQuestion(event) {
+    event.preventDefault();
+    const question = patientQuestionText.trim();
+    if (!question) return;
+    setAskingPatientQuestion(true);
+    setSpeechError("");
+    try {
+      const entry = await api.askPatientQuestion(sessionId, question, patientQuestionConsent);
+      setPatientQuestions((items) => [...items, entry]);
+      setPatientQuestionText("");
+      await speakText(entry.answer);
+    } catch (requestError) {
+      setSpeechError(localizedError(requestError, language));
+    } finally {
+      setAskingPatientQuestion(false);
+    }
+  }
+
   const isLast = index >= responses.length - 1;
+  const recording = Boolean(recordingMode);
   return (
     <section className="content-card">
       <PageHeading
-        eyebrow="Step 2 of 6"
-        title="Patient conversation"
-        description="Answer one question at a time. Use “Not provided” if the patient does not know or prefers not to answer."
+        eyebrow={tr(language, "Step 2 of 6")}
+        title={tr(language, "Patient conversation")}
+        description={tr(language, "Answer one question at a time. You may use voice or text.")}
       />
       {responses.length > 0 ? (
         <>
-          <div className="question-count">Question {index + 1} <span>of {responses.length}</span></div>
+          <div className="question-count">
+            {tr(language, "Question")} {index + 1} <span>{tr(language, "of")} {responses.length}</span>
+          </div>
+          <progress className="consultation-progress" max={responses.length} value={index + 1} aria-label={`${tr(language, "Question")} ${index + 1} ${tr(language, "of")} ${responses.length}`} />
           <div className="question-panel">
             <h2>{current.question}</h2>
+            <div className="voice-status" role="status" aria-live="polite">
+              {speechState !== "idle" && (
+                <span className={`status-dot ${speechState === "loading" ? "loading-dot" : ""}`} />
+              )}
+              {speechState === "loading" && tr(language, "Preparing audio…")}
+              {speechState === "speaking" && tr(language, "AI is speaking…")}
+              {speechState === "paused" && tr(language, "Pause")}
+              {(recordingMode === "answer" || recordingMode === "patient-question") && tr(language, "Listening…")}
+              {speechError && tr(language, "Text input remains available.")}
+            </div>
+            <div className="voice-controls">
+              <button className="button button-secondary" type="button" onClick={() => speakText(current.question)}>
+                {tr(language, "Replay question")}
+              </button>
+              {speechState === "speaking" ? (
+                <button className="button button-quiet" type="button" onClick={() => {
+                  window.speechSynthesis.pause();
+                  setSpeechState("paused");
+                }}>{tr(language, "Pause")}</button>
+              ) : speechState === "paused" ? (
+                <button className="button button-quiet" type="button" onClick={() => {
+                  window.speechSynthesis.resume();
+                  setSpeechState("speaking");
+                }}>{tr(language, "Resume")}</button>
+              ) : null}
+              <button className="button button-quiet" type="button" onClick={() => {
+                if (!muted) window.speechSynthesis?.cancel();
+                setMuted((value) => !value);
+                setSpeechState("idle");
+              }}>
+                {muted ? tr(language, "Unmute") : tr(language, "Mute")}
+              </button>
+              {!recording ? (
+                <button className="button button-primary" type="button" onClick={() => startRecording("answer")}>
+                  {tr(language, current.original_transcription ? "Retry recording" : "Answer by voice")}
+                </button>
+              ) : (
+                <button className="button button-danger" type="button" onClick={() => recognitionRef.current?.stop()}>
+                  {tr(language, "Stop recording")}
+                </button>
+              )}
+            </div>
+            {speechError && <p className="alert alert-error" role="alert">{speechError}</p>}
+            {current.original_transcription && (
+              <label className="field transcription-original">
+                <span>{tr(language, "Original transcription")}</span>
+                <textarea rows="2" value={current.original_transcription} readOnly />
+              </label>
+            )}
             <label className="field">
-              <span className="visually-hidden">Patient response</span>
+              <span>{tr(language, "Patient response")}</span>
               <textarea
                 rows="5"
                 maxLength="5000"
                 value={current.answer}
                 onChange={(event) => updateAnswer(event.target.value)}
-                placeholder="Record the patient's response in their own words…"
+                placeholder={tr(language, "Record the patient's response in their own words…")}
                 autoFocus
               />
             </label>
-            <button className="text-button" type="button" onClick={() => updateAnswer("Not provided")}>
-              Patient does not know / answer not provided
+            <button className="text-button" type="button" onClick={() => updateAnswer(tr(language, "Not provided"))}>
+              {tr(language, "Patient does not know / answer not provided")}
             </button>
           </div>
+          {intakeComplete && (
+            <p className="alert alert-success" role="status">{tr(language, "Intake appears complete")}</p>
+          )}
           <div className="form-actions">
-            <button className="button button-quiet" onClick={onBack}>Back to patient details</button>
+            <button className="button button-quiet" onClick={onBack}>{tr(language, "Back to patient details")}</button>
             <div className="button-group">
               <button
                 className="button button-secondary"
                 disabled={index === 0}
                 onClick={() => setIndex((value) => Math.max(0, value - 1))}
-              >
-                Previous
-              </button>
+              >{tr(language, "Previous")}</button>
               {isLast ? (
-                <button className="button button-primary" disabled={busy} onClick={onContinue}>
-                  {busy ? "Saving…" : "Continue to documents"}
-                </button>
+                <>
+                  <button className="button button-secondary" type="button" disabled={busy || intakeComplete} onClick={requestNextQuestion}>
+                    {tr(language, "Ask an adaptive follow-up")}
+                  </button>
+                  <button className="button button-primary" disabled={busy} onClick={onContinue}>
+                    {busy ? tr(language, "Saving…") : tr(language, "Continue to documents")}
+                  </button>
+                </>
               ) : (
                 <button className="button button-primary" onClick={() => setIndex((value) => value + 1)}>
-                  Next question
+                  {tr(language, "Next question")}
                 </button>
               )}
             </div>
           </div>
         </>
-      ) : <p className="muted">No questions are available. Return to patient details and continue again.</p>}
+      ) : <p className="muted">{tr(language, "No questions are available. Return to patient details and continue again.")}</p>}
+
       <div className="add-question">
         <label className="field">
-          <span>Add a doctor/operator question</span>
-          <input
-            value={newQuestion}
-            maxLength="500"
-            onChange={(event) => setNewQuestion(event.target.value)}
-            placeholder="Enter an additional question"
-          />
+          <span>{tr(language, "Add a doctor/operator question")}</span>
+          <input value={newQuestion} maxLength="500" onChange={(event) => setNewQuestion(event.target.value)} placeholder={tr(language, "Enter an additional question")} />
         </label>
         <button className="button button-secondary" onClick={addQuestion} disabled={!newQuestion.trim()}>
-          Add question
+          {tr(language, "Add question")}
         </button>
       </div>
+
+      <section className="patient-qa">
+        <h2>{tr(language, "Ask AI a Question")}</h2>
+        <p className="field-hint">{tr(language, "AI-generated health information is general and does not replace a clinician. It cannot diagnose, prescribe medicines, or recommend a dose.")}</p>
+        <form className="patient-question-form" onSubmit={askPatientQuestion}>
+          <label className="field">
+            <span>{tr(language, "Your question")}</span>
+            <textarea rows="3" maxLength="2000" value={patientQuestionText} onChange={(event) => setPatientQuestionText(event.target.value)} placeholder={tr(language, "Type your question")} />
+          </label>
+          <label className="consent-box patient-question-consent">
+            <input type="checkbox" checked={patientQuestionConsent} onChange={(event) => setPatientQuestionConsent(event.target.checked)} />
+            <span>{tr(language, "I agree to send this question to Google Gemini. The response is general information, not a diagnosis or treatment plan.")}</span>
+          </label>
+          <div className="voice-controls">
+            {!recording ? (
+              <button className="button button-secondary" type="button" onClick={() => startRecording("patient-question")}>
+                {tr(language, patientQuestionText ? "Retry recording" : "Ask using microphone")}
+              </button>
+            ) : (
+              <button className="button button-danger" type="button" onClick={() => recognitionRef.current?.stop()}>
+                {tr(language, "Stop recording")}
+              </button>
+            )}
+            <button className="button button-primary" type="submit" disabled={askingPatientQuestion || !patientQuestionText.trim() || !patientQuestionConsent}>
+              {askingPatientQuestion ? tr(language, "Loading…") : tr(language, "Ask AI")}
+            </button>
+          </div>
+        </form>
+        {patientQuestions.length > 0 && (
+          <div className="patient-question-history">
+            <h3>{tr(language, "Questions already asked")}</h3>
+            {patientQuestions.map((entry, itemIndex) => (
+              <article className="qa-entry" key={`${entry.asked_at || itemIndex}-${itemIndex}`}>
+                <h4>{tr(language, "Your question")}</h4>
+                <p>{entry.question}</p>
+                <h4>{tr(language, "AI response")}</h4>
+                <p>{entry.answer}</p>
+                <button className="text-button" type="button" onClick={() => speakText(entry.answer)}>
+                  {tr(language, "Replay answer")}
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
     </section>
   );
 }
 
-function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setError, onBack, onContinue }) {
+function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setError, language, onBack, onContinue }) {
+  const [extractions, setExtractions] = useState([]);
+  const [editingReportId, setEditingReportId] = useState("");
+  const [draftValues, setDraftValues] = useState([]);
+  useEffect(() => {
+    api.reportExtractions(sessionId)
+      .then(setExtractions)
+      .catch((requestError) => setError(localizedError(requestError, language)));
+  }, [sessionId, documents, language, setError]);
   async function upload(event) {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
@@ -612,7 +1141,7 @@ function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setE
       const uploaded = await api.uploadDocuments(sessionId, files);
       setDocuments(uploaded);
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
@@ -623,7 +1152,30 @@ function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setE
     try {
       setDocuments(await api.removeDocument(sessionId, documentId));
     } catch (requestError) {
-      setError(requestError.message);
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function beginEdit(report) {
+    setEditingReportId(report.document_id);
+    setDraftValues(report.lab_values.map((value) => ({ ...value })));
+  }
+  async function saveExtraction(report) {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.updateReportExtraction(
+        sessionId,
+        report.document_id,
+        draftValues,
+      );
+      setExtractions((items) => items.map((item) =>
+        item.document_id === saved.document_id ? saved : item,
+      ));
+      setEditingReportId("");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
@@ -631,14 +1183,14 @@ function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setE
   return (
     <section className="content-card">
       <PageHeading
-        eyebrow="Step 3 of 6"
-        title="Medical documents"
-        description="Add reports or images that may be relevant. Files stay in this local session until it is deleted or expires."
+        eyebrow={tr(language, "Step 3 of 6")}
+        title={tr(language, "Medical documents")}
+        description={tr(language, "Add reports or images that may be relevant. Files stay in this local session until it is deleted or expires.")}
       />
       <label className="upload-zone">
         <span className="upload-icon" aria-hidden="true">↑</span>
-        <strong>{busy ? "Processing files…" : "Choose medical records"}</strong>
-        <small>PDF, DOCX, TXT, JPG, JPEG, or PNG · 15 MB per file · up to 10 files</small>
+        <strong>{busy ? tr(language, "Processing files…") : tr(language, "Choose medical records")}</strong>
+        <small>{tr(language, "PDF, DOCX, TXT, JPG, JPEG, or PNG · 15 MB per file · up to 10 files")}</small>
         <input
           type="file"
           accept=".pdf,.docx,.txt,.jpg,.jpeg,.png"
@@ -648,69 +1200,120 @@ function DocumentsPage({ sessionId, documents, setDocuments, busy, setBusy, setE
         />
       </label>
       {documents.length > 0 ? (
-        <div className="document-list" aria-label="Uploaded documents">
+        <div className="document-list" aria-label={tr(language, "Uploaded documents")}>
           {documents.map((document) => (
             <div className="document-row" key={document.document_id}>
               <span className="file-icon" aria-hidden="true">{document.filename.split(".").pop().toUpperCase()}</span>
               <div className="document-name"><b>{document.filename}</b><small>{(document.size / 1024).toFixed(0)} KB</small></div>
-              <button className="icon-button" onClick={() => remove(document.document_id)} disabled={busy} aria-label={`Remove ${document.filename}`}>Remove</button>
+              <button className="icon-button" onClick={() => remove(document.document_id)} disabled={busy} aria-label={`${tr(language, "Remove document")} ${document.filename}`}>{tr(language, "Remove")}</button>
             </div>
           ))}
         </div>
       ) : (
-        <div className="empty-documents">No documents added. You can continue without attachments.</div>
+        <div className="empty-documents">{tr(language, "No documents added. You can continue without attachments.")}</div>
+      )}
+      {extractions.length > 0 && (
+        <div className="document-list" aria-label={tr(language, "Extracted report preview")}>
+          {extractions.map((report) => {
+            const values = editingReportId === report.document_id
+              ? draftValues
+              : report.lab_values;
+            return (
+            <div className="report-extraction" key={report.document_id}>
+              <div className="document-row">
+                <div className="document-name">
+                  <b>{report.filename} — {tr(language, "extracted values")}</b>
+                  <small>{tr(language, "Processing status")}: {tr(language, report.processing_status)}</small>
+                  <small>{tr(language, report.extraction_source === "corrected" ? "Operator-corrected extraction" : "Automatic extraction")}</small>
+                </div>
+                <button className="button button-secondary" type="button" onClick={() => beginEdit(report)}>
+                  {tr(language, "Edit extracted values")}
+                </button>
+              </div>
+              {editingReportId === report.document_id && (
+                <button className="text-button add-lab-value" type="button" onClick={() => setDraftValues((items) => [...items, { test_name: "", value: "", unit: "", reference_range: "", abnormal: false }])}>
+                  {tr(language, "Add lab value")}
+                </button>
+              )}
+              {values.length ? values.map((value, index) => (
+                <div className={`lab-value-row ${value.abnormal ? "abnormal-value" : ""}`} key={`${report.document_id}-${index}`}>
+                  {editingReportId === report.document_id ? (
+                    <>
+                      <input aria-label={tr(language, "Test name")} value={draftValues[index]?.test_name || ""} onChange={(event) => setDraftValues((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, test_name: event.target.value } : item))} />
+                      <input aria-label={tr(language, "Value")} value={draftValues[index]?.value || ""} onChange={(event) => setDraftValues((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, value: event.target.value } : item))} />
+                      <input aria-label={tr(language, "Unit")} value={draftValues[index]?.unit || ""} onChange={(event) => setDraftValues((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, unit: event.target.value } : item))} />
+                      <input aria-label={tr(language, "Reference range")} value={draftValues[index]?.reference_range || ""} onChange={(event) => setDraftValues((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, reference_range: event.target.value } : item))} />
+                      <label className="abnormal-toggle"><input type="checkbox" checked={Boolean(draftValues[index]?.abnormal)} onChange={(event) => setDraftValues((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, abnormal: event.target.checked } : item))} />{tr(language, "Abnormal")}</label>
+                    </>
+                  ) : (
+                    <span>
+                      <b>{value.test_name}: {value.value} {value.unit}</b>
+                      {value.reference_range && <small>{tr(language, "Reference")}: {value.reference_range}</small>}
+                      {value.abnormal && <strong className="abnormal-label">{tr(language, "Abnormal")}</strong>}
+                    </span>
+                  )}
+                </div>
+              )) : <p className="muted extraction-empty">{tr(language, "No structured laboratory values detected. OCR/text review may be required.")}</p>}
+              {editingReportId === report.document_id && (
+                <div className="extraction-actions">
+                  <button className="button button-primary" type="button" onClick={() => saveExtraction(report)} disabled={busy}>{tr(language, "Save corrections")}</button>
+                  <button className="button button-quiet" type="button" onClick={() => setEditingReportId("")}>{tr(language, "Cancel")}</button>
+                </div>
+              )}
+            </div>
+            );
+          })}
+        </div>
       )}
       <div className="form-actions">
-        <button className="button button-quiet" onClick={onBack}>Back to conversation</button>
-        <button className="button button-primary" onClick={onContinue} disabled={busy}>Review information</button>
+        <button className="button button-quiet" onClick={onBack}>{tr(language, "Back to conversation")}</button>
+        <button className="button button-primary" onClick={onContinue} disabled={busy}>{tr(language, "Review information")}</button>
       </div>
     </section>
   );
 }
 
-function ReviewPage({ information, responses, documents, consent, setConsent, busy, onBack, onGenerate }) {
+function ReviewPage({ information, responses, documents, consent, setConsent, busy, language, onBack, onGenerate }) {
   return (
     <section className="content-card">
       <PageHeading
-        eyebrow="Step 4 of 6"
-        title="Review before submission"
-        description="Check the collected information and uploaded files. The AI summary remains a draft for physician review."
+        eyebrow={tr(language, "Step 4 of 6")}
+        title={tr(language, "Review before submission")}
+        description={tr(language, "Check the collected information and uploaded files. The AI summary remains a draft for physician review.")}
       />
       <div className="review-grid">
-        <ReviewCard title="Patient information">
-          <p><b>{information?.name}</b> · Age {information?.age ?? "Not provided"}</p>
-          <p>Gender: {information?.gender || "Not provided"} · Consultation: {information?.consultation_date}</p>
-          <ReviewList label="Medical conditions" items={information?.medical_conditions} />
-          <ReviewList label="Previous surgeries" items={information?.previous_surgeries} />
-          <ReviewList label="Current medications" items={information?.current_medications} />
-          <ReviewList label="Known allergies" items={information?.known_allergies} />
+        <ReviewCard title={tr(language, "Patient information")}>
+          <p><b>{information?.name}</b> · {tr(language, "Age")} {information?.age ?? tr(language, "Not provided")}</p>
+          <p>{tr(language, "Gender")}: {information?.gender || tr(language, "Not provided")} · {tr(language, "Consultation date")}: {information?.consultation_date}</p>
+          <ReviewList language={language} label={tr(language, "Medical conditions")} items={information?.medical_conditions} />
+          <ReviewList language={language} label={tr(language, "Previous surgeries")} items={information?.previous_surgeries} />
+          <ReviewList language={language} label={tr(language, "Current medications")} items={information?.current_medications} />
+          <ReviewList language={language} label={tr(language, "Known allergies")} items={information?.known_allergies} />
         </ReviewCard>
-        <ReviewCard title="Patient responses">
+        <ReviewCard title={tr(language, "Patient responses")}>
           {responses.map((entry, index) => (
             <div className="response-preview" key={`${entry.question}-${index}`}>
-              <b>{entry.question}</b><p>{entry.answer || "Not provided"}</p>
+              <b>{entry.question}</b><p>{entry.answer || tr(language, "Not provided")}</p>
             </div>
           ))}
         </ReviewCard>
-        <ReviewCard title={`Medical documents (${documents.length})`}>
-          {documents.length ? documents.map((file) => <p key={file.document_id}>{file.filename}</p>) : <p>None provided</p>}
+        <ReviewCard title={`${tr(language, "Medical documents")} (${documents.length})`}>
+          {documents.length ? documents.map((file) => <p key={file.document_id}>{file.filename}</p>) : <p>{tr(language, "None provided")}</p>}
         </ReviewCard>
       </div>
       <label className="consent-box">
         <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
         <span>
-          <b>Consent to external AI processing</b>
+          <b>{tr(language, "Consent to external AI processing")}</b>
           <small>
-            I confirm the patient has been informed that the information and uploaded
-            documents will be sent to Google Gemini using the configured service tier.
-            On the free tier, Google may use submitted content to improve its products.
+            {tr(language, "I confirm the patient has been informed that the information and uploaded documents will be sent to Google Gemini using the configured service tier. On the free tier, Google may use submitted content to improve its products.")}
           </small>
         </span>
       </label>
       <div className="form-actions">
-        <button className="button button-quiet" onClick={onBack}>Back to documents</button>
+        <button className="button button-quiet" onClick={onBack}>{tr(language, "Back to documents")}</button>
         <button className="button button-primary" onClick={onGenerate} disabled={!consent || busy}>
-          {busy ? <><span className="spinner" /> Generating draft…</> : "Generate AI clinical summary"}
+          {busy ? <><span className="spinner" /> {tr(language, "Generating draft…")}</> : tr(language, "Generate AI clinical summary")}
         </button>
       </div>
     </section>
@@ -721,23 +1324,32 @@ function ReviewCard({ title, children }) {
   return <section className="review-card"><h2>{title}</h2>{children}</section>;
 }
 
-function ReviewList({ label, items = [] }) {
-  return <p><b>{label}:</b> {items.length ? items.join(", ") : "Not provided"}</p>;
+function ReviewList({ label, items = [], language }) {
+  return <p><b>{label}:</b> {items.length ? items.join(", ") : tr(language, "Not provided")}</p>;
 }
 
-function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) {
+function SummaryPage({ record, busy, language, onBack, onRegenerate, onSave, onMakePdf }) {
   const [editedText, setEditedText] = useState(record.summary.ai_generated_clinical_summary || "");
+  const [doctorRemarks, setDoctorRemarks] = useState(record.summary.doctor_remarks || "");
+  const [approved, setApproved] = useState(Boolean(record.approved));
   const [saving, setSaving] = useState(false);
   const summary = record.summary;
   useEffect(() => {
     setEditedText(record.summary.ai_generated_clinical_summary || "");
+    setDoctorRemarks(record.summary.doctor_remarks || "");
+    setApproved(Boolean(record.approved));
   }, [record]);
   const hasLocalEdits = editedText !== summary.ai_generated_clinical_summary;
-  const makeUpdatedSummary = () => ({ ...summary, ai_generated_clinical_summary: editedText });
+  const hasRemarkEdits = doctorRemarks !== (summary.doctor_remarks || "");
+  const makeUpdatedSummary = () => ({
+    ...summary,
+    ai_generated_clinical_summary: editedText,
+    doctor_remarks: doctorRemarks,
+  });
   async function save() {
     setSaving(true);
     try {
-      await onSave(makeUpdatedSummary());
+      await onSave(makeUpdatedSummary(), approved);
     } finally {
       setSaving(false);
     }
@@ -745,7 +1357,7 @@ function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) 
   async function makePdf() {
     setSaving(true);
     try {
-      await onMakePdf(makeUpdatedSummary());
+      await onMakePdf(makeUpdatedSummary(), approved);
     } finally {
       setSaving(false);
     }
@@ -754,7 +1366,7 @@ function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) 
     if (typeof onRegenerate !== "function") return;
     if (
       (record.is_edited || hasLocalEdits) &&
-      !window.confirm("Regenerating will replace the current edited summary. Continue?")
+      !window.confirm(tr(language, "Regenerating will replace the current edited summary. Continue?"))
     ) {
       return;
     }
@@ -763,108 +1375,166 @@ function SummaryPage({ record, busy, onBack, onRegenerate, onSave, onMakePdf }) 
   return (
     <section className="content-card summary-page">
       <PageHeading
-        eyebrow="Step 5 of 6"
-        title="AI clinical summary"
-        description="Review the generated draft carefully. Patient information and original answers remain separately stored."
+        eyebrow={tr(language, "Step 5 of 6")}
+        title={tr(language, "AI clinical summary")}
+        description={tr(language, "Review the generated draft carefully. Patient information and original answers remain separately stored.")}
       />
       <div className="summary-status">
         <span className="status-dot" />
-        {record.is_edited || hasLocalEdits ? "Edited draft — changes are visibly marked" : "AI-generated draft — not yet reviewed by a doctor"}
-        <time>{new Date(record.generated_at).toLocaleString()}</time>
+        {record.is_edited || hasLocalEdits || hasRemarkEdits ? tr(language, "Edited draft — changes are visibly marked") : tr(language, "AI-generated draft — not yet reviewed by a doctor")}
+        <time>{new Date(record.generated_at).toLocaleString(teLocale(language))}</time>
       </div>
-      <SummaryPatientCard information={summary.patient_information} />
-      <SummarySection title="Chief complaints" items={summary.chief_complaints} />
-      <SummarySection title="History of present illness" text={summary.history_of_present_illness} />
-      <SummarySection title="Associated symptoms" items={summary.associated_symptoms} />
-      <SummarySection title="Relevant medical history" items={summary.relevant_medical_history} />
-      <SummarySection title="Current medications" items={summary.current_medications} />
-      <SummarySection title="Known allergies" items={summary.known_allergies} />
-      <ReportsSection reports={summary.previous_investigation_reports} />
+      <SummaryPatientCard information={summary.patient_information} language={language} />
+      <SummarySection title={tr(language, "Patient statements")} items={summary.chief_complaints} language={language} />
+      <SummarySection title={tr(language, "History of present illness")} text={summary.history_of_present_illness} language={language} />
+      <SummarySection title={tr(language, "Associated symptoms")} items={summary.associated_symptoms} language={language} />
+      <SummarySection title={tr(language, "Relevant medical history")} items={summary.relevant_medical_history} language={language} />
+      <SummarySection title={tr(language, "Current medications")} items={summary.current_medications} language={language} />
+      <SummarySection title={tr(language, "Known allergies")} items={summary.known_allergies} language={language} />
+      <ReportsSection reports={summary.previous_investigation_reports} language={language} />
+      <LaboratoryFindingsSection findings={summary.laboratory_findings || []} language={language} />
       <section className={`editable-summary ${hasLocalEdits || record.is_edited ? "edited" : ""}`}>
         <div className="editable-heading">
-          <h2>AI-generated clinical summary</h2>
-          {(hasLocalEdits || record.is_edited) && <span className="edited-label">Manual edits</span>}
+          <h2>{tr(language, "AI observations")}</h2>
+          {(hasLocalEdits || record.is_edited) && <span className="edited-label">{tr(language, "Manual edits")}</span>}
         </div>
-        <p className="field-hint">Editable text · Review all changes before creating the PDF</p>
-        <textarea rows="9" value={editedText} onChange={(event) => setEditedText(event.target.value)} />
+        <p className="field-hint">{tr(language, "Editable text · Review all changes before creating the PDF")}</p>
+        <textarea rows="9" value={editedText} onChange={(event) => {
+          setEditedText(event.target.value);
+          setApproved(false);
+        }} />
       </section>
-      <SummarySection title="Missing or unavailable information" items={summary.missing_or_unavailable_information} />
+      <section className="editable-summary">
+        <div className="editable-heading"><h2>{tr(language, "Doctor remarks")}</h2></div>
+        <p className="field-hint">{tr(language, "Doctor remarks are entered by the reviewing clinician.")}</p>
+        <textarea rows="4" value={doctorRemarks} onChange={(event) => {
+          setDoctorRemarks(event.target.value);
+          setApproved(false);
+        }} />
+      </section>
+      <SummarySection title={tr(language, "Missing or unavailable information")} items={summary.missing_or_unavailable_information} language={language} />
+      <label className="consent-box summary-approval">
+        <input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />
+        <span>
+          <b>{tr(language, "Approved by the reviewing physician")}</b>
+          <small>{tr(language, "Approve the summary after reviewing its contents. PDF generation is enabled only after approval.")}</small>
+        </span>
+      </label>
       <p className="draft-disclaimer">
-        This is an AI-generated draft, not a confirmed diagnosis or prescription. A qualified
-        physician must review and correct it before clinical use.
+        {tr(language, "This is an AI-generated draft, not a confirmed diagnosis or prescription. A qualified physician must review and correct it before clinical use.")}
       </p>
       <div className="form-actions summary-actions">
-        <button className="button button-quiet" onClick={onBack}>Back to patient review</button>
+        <button className="button button-quiet" onClick={onBack}>{tr(language, "Back to patient review")}</button>
         <div className="button-group">
-          <button className="button button-secondary" disabled={busy || saving || !onRegenerate} onClick={regenerate}>Regenerate</button>
-          <button className="button button-secondary" disabled={busy || saving} onClick={save}>{saving ? "Saving…" : "Save edits"}</button>
-          <button className="button button-primary" disabled={busy || saving} onClick={makePdf}>Create PDF</button>
+          <button className="button button-secondary" disabled={busy || saving || !onRegenerate} onClick={regenerate}>{tr(language, "Regenerate")}</button>
+          <button className="button button-secondary" disabled={busy || saving} onClick={save}>{saving ? tr(language, "Saving…") : tr(language, "Save edits")}</button>
+          <button className="button button-primary" disabled={busy || saving || !approved} onClick={makePdf}>{tr(language, "Create PDF")}</button>
         </div>
       </div>
     </section>
   );
 }
 
-function SummaryPatientCard({ information }) {
+function teLocale(language) {
+  return language === "te" ? "te-IN" : "en-US";
+}
+
+function SummaryPatientCard({ information, language }) {
   return (
     <section className="summary-patient">
-      <span className="eyebrow">Patient information</span>
+      <span className="eyebrow">{tr(language, "Patient information")}</span>
       <h2>{information.name}</h2>
-      <p>Age {information.age ?? "Not provided"} · {information.gender || "Gender not provided"} · Consultation {information.consultation_date}</p>
+      <p>{tr(language, "Age")} {information.age ?? tr(language, "Not provided")} · {information.gender || tr(language, "Gender not provided")} · {tr(language, "Consultation date")} {information.consultation_date}</p>
     </section>
   );
 }
 
-function SummarySection({ title, items, text }) {
+function SummarySection({ title, items, text, language }) {
   const content = text ? [text] : items || [];
   return (
     <section className="summary-section">
       <h2>{title}</h2>
-      {content.length ? content.map((item, index) => <p key={index}>{item}</p>) : <p className="muted">Not provided</p>}
+      {content.length ? content.map((item, index) => <p key={index}>{item}</p>) : <p className="muted">{tr(language, "Not provided")}</p>}
     </section>
   );
 }
 
-function ReportsSection({ reports }) {
+function ReportsSection({ reports, language }) {
   return (
     <section className="summary-section">
-      <h2>Previous investigation reports</h2>
+      <h2>{tr(language, "AI observations from uploaded reports")}</h2>
       {reports.length ? (
         <div className="table-scroll">
           <table>
-            <thead><tr><th>Source document</th><th>Findings</th><th>Test values / units</th></tr></thead>
+            <thead><tr><th>{tr(language, "Source document")}</th><th>{tr(language, "Findings")}</th><th>{tr(language, "Test values / units")}</th></tr></thead>
             <tbody>{reports.map((report, index) => (
               <tr key={`${report.source_document}-${index}`}>
-                <td>{report.source_document}</td><td>{report.findings || "Not provided"}</td>
-                <td>{report.test_values.join(", ") || "Not provided"}</td>
+                <td>{report.source_document}</td><td>{report.findings || tr(language, "Not provided")}</td>
+                <td>{report.test_values.join(", ") || tr(language, "Not provided")}</td>
               </tr>
             ))}</tbody>
           </table>
         </div>
-      ) : <p className="muted">No reports supplied or findings identified.</p>}
+      ) : <p className="muted">{tr(language, "No reports supplied or findings identified.")}</p>}
     </section>
   );
 }
 
-function PdfPage({ sessionId, pdfUrl, busy, onBack, onDeleteSession }) {
+function LaboratoryFindingsSection({ findings, language }) {
+  return (
+    <section className="summary-section">
+      <h2>{tr(language, "Extracted laboratory findings")}</h2>
+      {findings.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>{tr(language, "Source document")}</th>
+                <th>{tr(language, "Extraction method")}</th>
+                <th>{tr(language, "Test name")}</th>
+                <th>{tr(language, "Value")}</th>
+                <th>{tr(language, "Unit")}</th>
+                <th>{tr(language, "Reference range")}</th>
+                <th>{tr(language, "Abnormal")}</th>
+              </tr>
+            </thead>
+            <tbody>{findings.map((finding, index) => (
+              <tr key={`${finding.source_document}-${finding.test_name}-${index}`}>
+                <td>{finding.source_document}</td>
+                <td>{tr(language, finding.extraction_source === "corrected" ? "Corrected" : "Automatic")}</td>
+                <td>{finding.test_name}</td>
+                <td>{finding.value}</td>
+                <td>{finding.unit || tr(language, "Not provided")}</td>
+                <td>{finding.reference_range || tr(language, "Not provided")}</td>
+                <td>{finding.abnormal ? tr(language, "Abnormal") : "—"}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted">{tr(language, "Not provided")}</p>}
+    </section>
+  );
+}
+
+function PdfPage({ sessionId, pdfUrl, busy, language, onBack, onDeleteSession }) {
   const url = `${pdfUrl}?session=${encodeURIComponent(sessionId)}`;
   return (
     <section className="content-card pdf-page">
       <PageHeading
-        eyebrow="Step 6 of 6"
-        title="PDF preview and download"
-        description="The PDF contains the current summary draft and is ready for a physician to review."
+        eyebrow={tr(language, "Step 6 of 6")}
+        title={tr(language, "PDF preview and download")}
+        description={tr(language, "The PDF contains the current summary approved by the reviewing physician.")}
       />
       <div className="pdf-toolbar">
-        <p><span className="status-dot" /> PDF generated successfully</p>
+        <p><span className="status-dot" /> {tr(language, "PDF generated successfully")}</p>
         <a className="button button-primary" href={url} download={`Clinical_Summary_${sessionId}.pdf`}>
-          Download PDF
+          {tr(language, "Download PDF")}
         </a>
       </div>
-      <iframe className="pdf-frame" title="Clinical summary PDF preview" src={url} />
+      <iframe className="pdf-frame" title={tr(language, "Clinical summary PDF preview")} src={url} />
       <div className="form-actions">
-        <button className="button button-quiet" onClick={onBack}>Back to summary</button>
-        <button className="button button-danger" disabled={busy} onClick={onDeleteSession}>Delete session data</button>
+        <button className="button button-quiet" onClick={onBack}>{tr(language, "Back to summary")}</button>
+        <button className="button button-danger" disabled={busy} onClick={onDeleteSession}>{tr(language, "Delete session data")}</button>
       </div>
     </section>
   );

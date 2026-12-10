@@ -31,6 +31,7 @@ class PatientInformation(APIModel):
 class QuestionResponse(APIModel):
     question: str = Field(min_length=1, max_length=500)
     answer: str = Field(min_length=1, max_length=5000)
+    original_transcription: Optional[str] = Field(default=None, max_length=5000)
 
     @field_validator("question", "answer")
     @classmethod
@@ -44,6 +45,80 @@ class ResponsesUpdate(APIModel):
     responses: list[QuestionResponse] = Field(default_factory=list, max_length=30)
 
 
+class SessionLanguageRequest(APIModel):
+    language: str = Field(pattern=r"^(en|te)$")
+
+
+class PunctuationRequest(APIModel):
+    text: str = Field(min_length=1, max_length=5000)
+    language: str = Field(pattern=r"^(en|te)$")
+
+
+class PunctuationResponse(APIModel):
+    original_text: str
+    formatted_text: str
+    language: str
+
+
+class ConversationRequest(APIModel):
+    language: str = Field(default="en", pattern=r"^(en|te)$")
+
+
+class ConversationQuestion(APIModel):
+    question: str = Field(min_length=1, max_length=500)
+    enough_information: bool = False
+
+
+class PatientQuestionRequest(APIModel):
+    question: str = Field(min_length=1, max_length=2000)
+    consent: bool = False
+
+    @field_validator("question")
+    @classmethod
+    def require_nonblank_question(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Question cannot be blank.")
+        return normalized
+
+
+class PatientQuestionEntry(APIModel):
+    question: str
+    answer: str
+    asked_at: datetime
+
+
+class PatientQuestionResponse(APIModel):
+    question: str
+    answer: str
+
+
+class ExtractedLabValue(APIModel):
+    test_name: str
+    value: str
+    unit: str = ""
+    reference_range: str = ""
+    abnormal: bool = False
+
+
+class LaboratoryFinding(ExtractedLabValue):
+    source_document: str
+    extraction_source: str = "automatic"
+
+
+class ReportExtraction(APIModel):
+    document_id: str
+    filename: str
+    extracted_text: str = ""
+    lab_values: list[ExtractedLabValue] = Field(default_factory=list)
+    processing_status: str = "processed"
+    extraction_source: str = "automatic"
+
+
+class ReportExtractionUpdate(APIModel):
+    lab_values: list[ExtractedLabValue] = Field(max_length=100)
+
+
 class SessionCreated(APIModel):
     session_id: str
     created_at: datetime
@@ -53,8 +128,10 @@ class SessionInformation(APIModel):
     session_id: str
     created_at: datetime
     updated_at: datetime
+    language: str = "en"
     information: Optional[PatientInformation] = None
     responses: list[QuestionResponse] = Field(default_factory=list)
+    patient_questions: list[PatientQuestionEntry] = Field(default_factory=list)
     documents: list["UploadedDocument"] = Field(default_factory=list)
     summary: Optional["ClinicalSummaryRecord"] = None
 
@@ -88,8 +165,10 @@ class ClinicalSummary(APIModel):
     previous_investigation_reports: list[InvestigationReport] = Field(
         default_factory=list
     )
+    laboratory_findings: list[LaboratoryFinding] = Field(default_factory=list)
     ai_generated_clinical_summary: str = ""
     missing_or_unavailable_information: list[str] = Field(default_factory=list)
+    doctor_remarks: str = ""
 
 
 class ClinicalSummaryRecord(APIModel):
@@ -98,10 +177,12 @@ class ClinicalSummaryRecord(APIModel):
     original_ai_summary: ClinicalSummary
     generated_at: datetime
     is_edited: bool = False
+    approved: bool = False
 
 
 class ClinicalSummaryUpdate(APIModel):
     summary: ClinicalSummary
+    approved: bool = False
 
 
 class PDFCreated(APIModel):

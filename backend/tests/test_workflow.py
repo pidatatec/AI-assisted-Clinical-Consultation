@@ -14,6 +14,155 @@ from backend.app import main, storage
 from backend.app.schemas import ClinicalSummary, PatientInformation
 from backend.app.services.documents import extract_document_text, validate_document
 from backend.app.services import gemini as gemini_service
+from backend.app.services.punctuation_service import format_text
+from backend.app.services.pdf import build_pdf
+
+
+class TeluguPdfTests(unittest.TestCase):
+    def test_build_pdf_with_telugu_font_and_text(self):
+        patient = PatientInformation(
+            name="విద్యార్థి",
+            age=30,
+            consultation_date="2026-12-09",
+            medical_conditions=[],
+            previous_surgeries=[],
+            current_medications=[],
+            known_allergies=[],
+        )
+        summary = ClinicalSummary(
+            patient_information=patient,
+            chief_complaints=["తలనొప్పి"],
+            history_of_present_illness="రెండు రోజులుగా తలనొప్పి ఉంది.",
+            ai_generated_clinical_summary="వైద్యుల సమీక్ష అవసరం.",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "telugu.pdf"
+            build_pdf(
+                summary,
+                output,
+                "telugu-session",
+                "2026-12-09T00:00:00Z",
+                False,
+                "te",
+            )
+            document = fitz.open(output)
+            text = "\n".join(page.get_text() for page in document)
+            document.close()
+            self.assertIn("వైద్య సారాంశం", text)
+            self.assertIn("తలనొప్పి", text)
+            self.assertNotIn("\ue000", text)
+
+    def test_long_telugu_paragraphs_and_tables_remain_searchable_across_pages(self):
+        patient = PatientInformation(
+            name="విద్యార్థి",
+            age=30,
+            consultation_date="2026-12-09",
+        )
+        long_text = "రెండు రోజులుగా తలనొప్పి ఉంది మరియు ఇతర వివరాలు నమోదు చేయబడ్డాయి. " * 24
+        summary = ClinicalSummary(
+            patient_information=patient,
+            chief_complaints=["తలనొప్పి"],
+            history_of_present_illness=long_text,
+            previous_investigation_reports=[
+                {
+                    "source_document": "నివేదిక.txt",
+                    "findings": long_text,
+                    "test_values": [
+                        f"పరీక్ష విలువ {index}: {index + 1} mg/dL"
+                        for index in range(35)
+                    ],
+                }
+            ],
+            laboratory_findings=[
+                {
+                    "source_document": "నివేదిక.txt",
+                    "extraction_source": "corrected",
+                    "test_name": "హీమోగ్లోబిన్",
+                    "value": "10",
+                    "unit": "g/dL",
+                    "reference_range": "12-16",
+                    "abnormal": True,
+                }
+            ],
+            ai_generated_clinical_summary=long_text,
+            doctor_remarks="వైద్యుడి సమీక్ష అవసరం.",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "long-telugu.pdf"
+            build_pdf(
+                summary,
+                output,
+                "telugu-session",
+                "2026-12-09T00:00:00Z",
+                True,
+                "te",
+            )
+            document = fitz.open(output)
+            text = "\n".join(page.get_text() for page in document)
+            self.assertGreater(document.page_count, 1)
+            self.assertIn("వైద్య సారాంశం", text)
+            self.assertIn("వైద్యుడి వ్యాఖ్యలు", text)
+            self.assertIn("పరీక్ష విలువ 34: 35 mg/dL", text)
+            self.assertIn("ఫలితాలు", text)
+            self.assertIn("హీమోగ్లోబిన్", text)
+            self.assertIn("సరిచేసిన", text)
+            self.assertNotIn("Patient Information", text)
+            self.assertNotIn("\ue000", text)
+            self.assertTrue(any(page.search_for("తలనొప్పి") for page in document))
+            self.assertTrue(
+                any("NotoSansTelugu" in font[3] for page in document for font in page.get_fonts())
+            )
+            document.close()
+
+
+class PunctuationServiceTests(unittest.TestCase):
+    def test_english_question_and_termination(self):
+        self.assertEqual(format_text("Do you have fever", "en"), "Do you have fever?")
+        self.assertEqual(
+            format_text("I have been feeling tired for two days", "en"),
+            "I have been feeling tired for two days.",
+        )
+
+    def test_english_lists_and_exclamations(self):
+        self.assertEqual(
+            format_text("I have fever cough and headache", "en"),
+            "I have fever, cough, and headache.",
+        )
+        self.assertEqual(format_text("Oh that hurts", "en"), "Oh, that hurts!")
+
+    def test_telugu_preserves_script_and_punctuation(self):
+        self.assertEqual(format_text("మీకు జ్వరం ఉందా", "te"), "మీకు జ్వరం ఉందా?")
+        self.assertEqual(format_text("నాకు జ్వరం దగ్గు తలనొప్పి ఉన్నాయి", "te"), "నాకు జ్వరం, దగ్గు, తలనొప్పి ఉన్నాయి।")
+        self.assertEqual(format_text("అయ్యో చాలా నొప్పిగా ఉంది", "te"), "అయ్యో! చాలా నొప్పిగా ఉంది")
+
+
+class GeminiLanguageTests(unittest.TestCase):
+    def test_adaptive_intake_can_stop_without_returning_another_question(self):
+        client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_: SimpleNamespace(
+                    parsed={"question": "", "enough_information": True},
+                    text=None,
+                )
+            )
+        )
+        with patch.object(gemini_service, "_client", return_value=client):
+            result = gemini_service.generate_next_question({}, [], "te")
+        self.assertEqual(result, {"question": "", "enough_information": True})
+
+    def test_telugu_patient_question_rejects_non_telugu_answer(self):
+        client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_: SimpleNamespace(
+                    text="Please contact your clinician."
+                )
+            )
+        )
+        with patch.object(gemini_service, "_client", return_value=client):
+            with self.assertRaisesRegex(
+                gemini_service.GeminiGenerationError, "Telugu"
+            ):
+                gemini_service.generate_patient_answer("ఏం చేయాలి?", "te")
 
 
 class DocumentServiceTests(unittest.TestCase):
@@ -446,6 +595,135 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return response.json()["session_id"]
 
+    def test_telugu_language_is_persisted_in_session(self):
+        created = self.client.post(
+            "/api/patient/session",
+            json={"language": "te"},
+        )
+        self.assertEqual(created.status_code, 201)
+        session_id = created.json()["session_id"]
+        response = self.client.get(f"/api/patient/{session_id}/information")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["language"], "te")
+
+    def test_patient_question_is_answered_in_session_language_and_saved(self):
+        created = self.client.post("/api/patient/session", json={"language": "te"})
+        session_id = created.json()["session_id"]
+        question = "తలనొప్పి గురించి ఎవరిని సంప్రదించాలి?"
+        answer = "వ్యక్తిగత సలహా కోసం మీ వైద్యుడిని సంప్రదించండి."
+        with patch(
+            "backend.app.services.gemini.generate_patient_answer",
+            return_value=answer,
+        ) as generate:
+            result = self.client.post(
+                f"/api/patient/{session_id}/questions",
+                json={"question": question, "consent": True},
+            )
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual(result.json()["question"], question)
+        self.assertEqual(result.json()["answer"], answer)
+        generate.assert_called_once_with(question, "te")
+        restored = self.client.get(f"/api/patient/{session_id}/information")
+        self.assertEqual(restored.json()["patient_questions"][0]["question"], question)
+
+    def test_patient_question_requires_separate_ai_consent(self):
+        session_id = self._create_session()
+        with patch("backend.app.services.gemini.generate_patient_answer") as generate:
+            result = self.client.post(
+                f"/api/patient/{session_id}/questions",
+                json={"question": "Can I take this medicine?"},
+            )
+        self.assertEqual(result.status_code, 400)
+        generate.assert_not_called()
+
+    def test_adaptive_question_errors_are_not_returned_as_fallback_success(self):
+        from backend.app.services.gemini import GeminiGenerationError
+
+        created = self.client.post("/api/patient/session", json={"language": "te"})
+        session_id = created.json()["session_id"]
+        with patch(
+            "backend.app.services.gemini.generate_next_question",
+            side_effect=GeminiGenerationError("Generation failed."),
+        ):
+            result = self.client.post(
+                f"/api/patient/{session_id}/conversation/next",
+                json={"language": "en"},
+            )
+        self.assertEqual(result.status_code, 502)
+        self.assertIn("Generation failed.", result.json()["detail"])
+
+    def test_corrected_lab_values_are_persisted_and_labeled(self):
+        session_id = self._create_session()
+        uploaded = self.client.post(
+            f"/api/patient/{session_id}/documents",
+            files=[("files", ("lab.txt", b"Laboratory report", "text/plain"))],
+        )
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        document_id = uploaded.json()[0]["document_id"]
+        correction = {
+            "lab_values": [
+                {
+                    "test_name": "Hemoglobin",
+                    "value": "10",
+                    "unit": "g/dL",
+                    "reference_range": "12-16",
+                    "abnormal": True,
+                }
+            ]
+        }
+        saved = self.client.put(
+            f"/api/patient/{session_id}/reports/{document_id}/extraction",
+            json=correction,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["extraction_source"], "corrected")
+        restored = self.client.get(
+            f"/api/patient/{session_id}/reports/extraction"
+        )
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(restored.json()[0]["lab_values"][0]["test_name"], "Hemoglobin")
+
+    def test_summary_separates_and_preserves_extracted_lab_values(self):
+        session_id = self._create_session()
+        self._save_information(session_id)
+        upload = self.client.post(
+            f"/api/patient/{session_id}/documents",
+            files=[("files", ("lab.txt", b"Hemoglobin 10 g/dL 12-16", "text/plain"))],
+        )
+        self.assertEqual(upload.status_code, 201, upload.text)
+
+        generated = self.client.post(
+            f"/api/clinical-summary/{session_id}/generate",
+            json={"consent": True},
+        )
+        self.assertEqual(generated.status_code, 200, generated.text)
+        finding = generated.json()["summary"]["laboratory_findings"][0]
+        self.assertEqual(finding["source_document"], "lab.txt")
+        self.assertEqual(finding["test_name"], "Hemoglobin")
+        self.assertEqual(finding["value"], "10")
+        self.assertTrue(finding["abnormal"])
+        self.assertEqual(finding["extraction_source"], "automatic")
+
+        edited_summary = generated.json()["summary"]
+        edited_summary["laboratory_findings"][0]["value"] = "12"
+        updated = self.client.put(
+            f"/api/clinical-summary/{session_id}",
+            json={"summary": edited_summary, "approved": True},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(
+            updated.json()["summary"]["laboratory_findings"][0]["value"], "10"
+        )
+        pdf_created = self.client.post(f"/api/clinical-summary/{session_id}/pdf")
+        self.assertEqual(pdf_created.status_code, 200, pdf_created.text)
+        pdf_response = self.client.get(f"/api/clinical-summary/{session_id}/pdf")
+        pdf = fitz.open(stream=io.BytesIO(pdf_response.content), filetype="pdf")
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+        self.assertIn("Extracted Laboratory Findings", pdf_text)
+        self.assertIn("Hemoglobin", pdf_text)
+        self.assertIn("10", pdf_text)
+        pdf.close()
+
     def _save_information(self, session_id):
         response = self.client.post(
             f"/api/patient/{session_id}/information",
@@ -471,6 +749,7 @@ class PatientWorkflowAPITests(unittest.TestCase):
                     {
                         "question": "What is bothering you?",
                         "answer": "Headache for five days.",
+                        "original_transcription": "head ache for five days",
                     }
                 ]
             },
@@ -500,6 +779,7 @@ class PatientWorkflowAPITests(unittest.TestCase):
         record = generated.json()
         self.assertEqual(record["summary"]["patient_information"]["name"], "Test Patient")
         self.assertIn("Patient Response: Headache for five days.", self.intake_text)
+        self.assertIn("Original Voice Transcription: head ache for five days", self.intake_text)
         self.assertFalse(self.intake_path.exists())
         self.assertFalse(list((self.sessions_root / session_id).glob("intake_*.txt")))
 
@@ -507,10 +787,11 @@ class PatientWorkflowAPITests(unittest.TestCase):
         updated_summary["ai_generated_clinical_summary"] = "Edited by the reviewer."
         update = self.client.put(
             f"/api/clinical-summary/{session_id}",
-            json={"summary": updated_summary},
+            json={"summary": updated_summary, "approved": True},
         )
         self.assertEqual(update.status_code, 200, update.text)
         self.assertTrue(update.json()["is_edited"])
+        self.assertTrue(update.json()["approved"])
 
         created_pdf = self.client.post(f"/api/clinical-summary/{session_id}/pdf")
         self.assertEqual(created_pdf.status_code, 200, created_pdf.text)
@@ -521,6 +802,7 @@ class PatientWorkflowAPITests(unittest.TestCase):
         pdf_text = "\n".join(page.get_text() for page in pdf)
         self.assertIn("Test Patient", pdf_text)
         self.assertIn("Edited by the reviewer.", pdf_text)
+        self.assertIn("PHYSICIAN-APPROVED", pdf_text)
         self.assertIn(session_id, pdf_text)
         pdf.close()
 
@@ -629,6 +911,17 @@ class PatientWorkflowAPITests(unittest.TestCase):
             generated.json()["summary"]["patient_information"]["name"],
             "Test Patient",
         )
+        self.assertFalse(generated.json()["approved"])
+        not_approved = self.client.post(f"/api/clinical-summary/{session_id}/pdf")
+        self.assertEqual(not_approved.status_code, 409)
+        approved_summary = self.client.put(
+            f"/api/clinical-summary/{session_id}",
+            json={
+                "summary": generated.json()["summary"],
+                "approved": True,
+            },
+        )
+        self.assertEqual(approved_summary.status_code, 200, approved_summary.text)
         created_pdf = self.client.post(f"/api/clinical-summary/{session_id}/pdf")
         self.assertEqual(created_pdf.status_code, 200, created_pdf.text)
         pdf_response = self.client.get(f"/api/clinical-summary/{session_id}/pdf")
