@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import os
 import sys
 import tempfile
 import unittest
@@ -55,17 +57,78 @@ class ShrutiServiceTests(unittest.TestCase):
     def tearDown(self):
         shruti_service._load_model.cache_clear()
 
+    def test_ffmpeg_path_override_is_resolved_independently_of_the_cwd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "ffmpeg.exe"
+            executable.write_bytes(b"ffmpeg")
+            with patch.dict(os.environ, {"FFMPEG_PATH": str(executable)}):
+                with patch.object(shruti_service.shutil, "which", return_value=None):
+                    self.assertEqual(
+                        shruti_service._find_ffmpeg(), str(executable.resolve())
+                    )
+
+    @unittest.skipUnless(os.name == "nt", "WinGet discovery is Windows-specific")
+    def test_ffmpeg_is_discovered_from_the_winget_install_location(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = (
+                Path(directory)
+                / "Microsoft"
+                / "WinGet"
+                / "Packages"
+                / "Gyan.FFmpeg_test"
+                / "ffmpeg-9.1-full_build"
+                / "bin"
+                / "ffmpeg.exe"
+            )
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"ffmpeg")
+            with patch.dict(
+                os.environ,
+                {"LOCALAPPDATA": directory, "FFMPEG_PATH": ""},
+            ):
+                with patch.object(shruti_service.shutil, "which", return_value=None):
+                    self.assertEqual(
+                        shruti_service._find_ffmpeg(), str(executable.resolve())
+                    )
+
     def test_model_load_is_lazy_and_cached_by_model_path(self):
         with tempfile.TemporaryDirectory() as directory:
             model_path = Path(directory) / "shruti-telugu.cact"
-            model_path.write_bytes(b"mock-model")
+            model_bytes = b"mock-model"
+            model_path.write_bytes(model_bytes)
             factory = Mock(return_value=object())
-            with patch.dict(sys.modules, {"cactus": SimpleNamespace(Whistle=factory)}):
-                self.assertEqual(shruti_service._load_model.cache_info().currsize, 0)
-                first = shruti_service._load_model(str(model_path))
-                second = shruti_service._load_model(str(model_path))
+            with patch.multiple(
+                shruti_service,
+                MODEL_SIZE_BYTES=len(model_bytes),
+                MODEL_SHA256=hashlib.sha256(model_bytes).hexdigest(),
+            ):
+                with patch.dict(
+                    sys.modules, {"cactus": SimpleNamespace(Whistle=factory)}
+                ):
+                    self.assertEqual(
+                        shruti_service._load_model.cache_info().currsize, 0
+                    )
+                    first = shruti_service._load_model(str(model_path))
+                    second = shruti_service._load_model(str(model_path))
             self.assertIs(first, second)
             factory.assert_called_once_with(str(model_path))
+
+    def test_incomplete_or_corrupt_model_is_rejected_before_native_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model_path = Path(directory) / "shruti-telugu.cact"
+            model_path.write_bytes(b"partial")
+            with self.assertRaisesRegex(
+                TranscriptionProviderUnavailableError, "incomplete"
+            ):
+                shruti_service._load_model(str(model_path))
+
+            model_bytes = b"complete but incorrect"
+            model_path.write_bytes(model_bytes)
+            with patch.object(shruti_service, "MODEL_SIZE_BYTES", len(model_bytes)):
+                with self.assertRaisesRegex(
+                    TranscriptionProviderUnavailableError, "checksum is invalid"
+                ):
+                    shruti_service._load_model(str(model_path))
 
     def test_missing_model_and_runtime_report_actionable_errors(self):
         with tempfile.TemporaryDirectory() as directory:

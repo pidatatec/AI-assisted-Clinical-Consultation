@@ -41,11 +41,56 @@ From the repository root, create a Python environment and install backend
 dependencies:
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements.txt
+hf --help
 python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+The `cactus-compute` dependency includes the Hugging Face `hf` download CLI.
+The Shruti service uses Cactus's native Windows runtime; the model loads on the
+first transcription and stays cached for the life of the backend process.
+
+### Shruti and FFmpeg on Windows
+
+The official `udgamlabs/shruti-telugu` model is expected at
+`backend\models\shruti\shruti-telugu.cact`. If it is not already there, download
+it from the repository root:
+
+```powershell
+New-Item -ItemType Directory -Force backend\models\shruti | Out-Null
+hf download udgamlabs/shruti-telugu shruti-telugu.cact --local-dir backend\models\shruti
+if ($LASTEXITCODE -ne 0) { throw "Shruti model download failed; correct the network issue and rerun the command." }
+$model = Get-Item backend\models\shruti\shruti-telugu.cact
+if ($model.Length -ne 29742633) { throw "The Shruti model download is incomplete; rerun the download command." }
+if ((Get-FileHash $model.FullName -Algorithm SHA256).Hash -ne "197166720F32163BC2102EBF9DC0374D51EC9928175649071DA92D943CCA0D9E") { throw "The Shruti model checksum does not match the official file." }
+```
+
+The backend does not download the model at startup. Hugging Face's download
+command can be rerun after an interrupted transfer; the application only loads a
+local model and reports a clear error if it is absent or invalid.
+
+Install FFmpeg if it is not present:
+
+```powershell
+winget install --id Gyan.FFmpeg --exact --source winget
+```
+
+Verify it with `ffmpeg -version` after opening a new terminal. If FFmpeg is not
+on `PATH`, the backend also checks the standard per-user WinGet installation
+location, regardless of the backend's current working directory. For a custom
+installation, set `FFMPEG_PATH` to the full executable path before starting the
+backend, for example:
+
+```powershell
+$env:FFMPEG_PATH = "C:\Tools\ffmpeg\bin\ffmpeg.exe"
+& $env:FFMPEG_PATH -version
+```
+
+Restart the backend after changing environment variables. FFmpeg combines the
+saved browser recording chunks into a temporary mono, 16 kHz PCM WAV. The
+original uploaded chunks are not modified or deleted.
 
 In a second PowerShell window, start the frontend:
 
@@ -67,10 +112,11 @@ The backend API and interactive OpenAPI page are available at
    microphone. Recording consent is separate from consent to send patient data
    to Gemini. Audio is recorded locally in ordered chunks; microphone errors and
    unsupported browsers leave text entry available.
-3. Review the transcript. The raw transcript is retained separately from the
-   rule-processed transcript and the doctor-edited version. Speaker labels are
-   optional and are not inferred. Browser speech recognition is not wired into
-   the live consultation flow; transcript text can be entered or pasted.
+3. Stop the recording and select **Transcribe / retry with Shruti**. This sends
+   the saved recording to the local Shruti Telugu model; retrying does not
+   require another recording. Review the original and rule-processed text, make
+   corrections, and save the doctor-reviewed transcript. Speaker labels are not
+   inferred. Browser speech recognition remains available in the intake flow.
 4. Explicitly obtain consent before generating an AI summary. The corrected
    transcript and relevant patient information are sent to Gemini only for that
    request. The summary distinguishes patient-reported information, doctor

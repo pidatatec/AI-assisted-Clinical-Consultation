@@ -1,7 +1,10 @@
 """Local Shruti transcription through the Cactus Whistle runtime."""
 
 import asyncio
+import hashlib
+import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -17,18 +20,87 @@ from .base_transcription import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "backend" / "models" / "shruti" / "shruti-telugu.cact"
+MODEL_SIZE_BYTES = 29_742_633
+MODEL_SHA256 = "197166720f32163bc2102ebf9dc0374d51ec9928175649071da92d943cca0d9e"
 _MODEL_LOAD_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
+_LOGGER = logging.getLogger(__name__)
+
+
+def _find_ffmpeg() -> str:
+    configured_path = os.environ.get("FFMPEG_PATH")
+    if configured_path:
+        executable = Path(configured_path).expanduser()
+        if executable.is_dir():
+            executable /= "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        if executable.is_file():
+            return str(executable.resolve())
+        raise RuntimeError(
+            f"FFMPEG_PATH does not point to an FFmpeg executable: {executable}"
+        )
+
+    executable = shutil.which("ffmpeg")
+    if executable:
+        return executable
+
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            package_root = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+            candidates = package_root.glob(
+                "Gyan.FFmpeg_*/**/bin/ffmpeg.exe"
+            )
+            for candidate in sorted(
+                (path for path in candidates if path.is_file()),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            ):
+                return str(candidate.resolve())
+
+    raise RuntimeError(
+        "FFmpeg is required to prepare recorded audio for Shruti. Install "
+        "FFmpeg, add it to PATH, or set FFMPEG_PATH to its executable."
+    )
+
+
+def _validate_model_file(path: Path) -> None:
+    try:
+        exists = path.is_file()
+        size = path.stat().st_size if exists else 0
+    except OSError as error:
+        raise TranscriptionProviderUnavailableError(
+            f"The Shruti Telugu model could not be accessed at {path}."
+        ) from error
+    if not exists:
+        raise TranscriptionProviderUnavailableError(
+            "Shruti Telugu model was not found at "
+            f"{path}. Place shruti-telugu.cact in backend/models/shruti."
+        )
+    if size != MODEL_SIZE_BYTES:
+        raise TranscriptionProviderUnavailableError(
+            "The Shruti Telugu model is incomplete or has an unexpected size. "
+            "Re-download shruti-telugu.cact from udgamlabs/shruti-telugu."
+        )
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as model_file:
+            while chunk := model_file.read(1024 * 1024):
+                digest.update(chunk)
+    except OSError as error:
+        raise TranscriptionProviderUnavailableError(
+            f"The Shruti Telugu model could not be read from {path}."
+        ) from error
+    if digest.hexdigest() != MODEL_SHA256:
+        raise TranscriptionProviderUnavailableError(
+            "The Shruti Telugu model checksum is invalid. Re-download "
+            "shruti-telugu.cact from udgamlabs/shruti-telugu."
+        )
 
 
 @lru_cache(maxsize=1)
 def _load_model(model_path: str) -> Any:
     path = Path(model_path)
-    if not path.is_file():
-        raise TranscriptionProviderUnavailableError(
-            "Shruti Telugu model was not found at "
-            f"{path}. Place shruti-telugu.cact in backend/models/shruti."
-        )
+    _validate_model_file(path)
     try:
         # The package's usage telemetry is not needed for local transcription.
         os.environ.setdefault("CACTUS_TELEMETRY", "0")
@@ -40,9 +112,11 @@ def _load_model(model_path: str) -> Any:
     try:
         return Whistle(str(path))
     except Exception as error:
+        _LOGGER.exception("Shruti could not load model from %s", path)
         raise TranscriptionProviderUnavailableError(
             "Shruti could not load the Telugu model. Check that the local model "
-            "file is valid and compatible with cactus-compute."
+            "file is valid and compatible with cactus-compute. "
+            f"Runtime error: {error}"
         ) from error
 
 
@@ -85,9 +159,10 @@ def _convert_to_wav(audio_files: list[Path], working_directory: Path) -> Path:
         raise RuntimeError("The saved consultation audio could not be read.") from error
 
     try:
+        ffmpeg = _find_ffmpeg()
         conversion = subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg,
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",
@@ -159,9 +234,11 @@ class ShrutiTranscriptionService(BaseTranscriptionService):
             except TranscriptionProviderUnavailableError:
                 raise
             except Exception as error:
+                _LOGGER.exception("Shruti inference failed")
                 raise RuntimeError(
                     "Shruti could not transcribe this recording. Retry, or check "
-                    "that the audio contains clear speech."
+                    "that the audio contains clear speech. "
+                    f"Runtime error: {error}"
                 ) from error
 
         return TranscriptionResult(
