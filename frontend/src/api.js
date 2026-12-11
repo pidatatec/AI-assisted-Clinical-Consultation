@@ -16,6 +16,75 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  getDoctorProfile: () => request("/api/doctors/me"),
+  listPatients: () => request("/api/patients"),
+  createPatient: (patient) =>
+    request("/api/patients", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patient),
+    }),
+  getPatient: (patientId) => request(`/api/patients/${patientId}`),
+  updatePatient: (patientId, patient) =>
+    request(`/api/patients/${patientId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patient),
+    }),
+  listConsultations: (patientId) =>
+    request(
+      `/api/consultations${patientId ? `?patient_id=${encodeURIComponent(patientId)}` : ""}`,
+    ),
+  createConsultation: (patientId) =>
+    request("/api/consultations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ patient_id: patientId }),
+    }),
+  getConsultation: (consultationId) =>
+    request(`/api/consultations/${consultationId}`),
+  saveDoctorRecommendations: (consultationId, recommendations) =>
+    request(`/api/consultations/${consultationId}/recommendations`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(recommendations),
+    }),
+  approveConsultation: (consultationId, approved = true) =>
+    request(`/api/consultations/${consultationId}/approval`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approved }),
+    }),
+  saveRecordingMetadata: (consultationId, metadata) =>
+    request(`/api/consultations/${consultationId}/recording`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(metadata),
+    }),
+  uploadAudioChunk: (consultationId, chunk, chunkIndex, durationSeconds) => {
+    const formData = new FormData();
+    formData.append("chunk", chunk);
+    formData.append("chunk_index", String(chunkIndex));
+    formData.append("duration_seconds", String(durationSeconds));
+    return request(`/api/consultations/${consultationId}/audio-chunks`, {
+      method: "POST",
+      body: formData,
+    });
+  },
+  getTranscript: (consultationId) =>
+    request(`/api/consultations/${consultationId}/transcript`),
+  createTranscript: (consultationId, rawTranscript) =>
+    request(`/api/consultations/${consultationId}/transcript`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_transcript: rawTranscript }),
+    }),
+  updateTranscript: (consultationId, editedTranscript) =>
+    request(`/api/consultations/${consultationId}/transcript`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edited_transcript: editedTranscript }),
+    }),
   createSession: (language = "en") =>
     request("/api/patient/session", {
       method: "POST",
@@ -34,11 +103,23 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, language }),
     }),
-  nextQuestion: (sessionId, language) =>
+  nextQuestion: (sessionId, language, consent) =>
     request(`/api/patient/${sessionId}/conversation/next`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ language }),
+      body: JSON.stringify({ language, consent }),
+    }),
+  setRecordingConsent: (sessionId, consent) =>
+    request(`/api/patient/${sessionId}/recording-consent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consent }),
+    }),
+  processTranscript: (text) =>
+    request("/api/transcripts/process", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
     }),
   askPatientQuestion: (sessionId, question, consent) =>
     request(`/api/patient/${sessionId}/questions`, {

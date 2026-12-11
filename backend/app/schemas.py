@@ -1,7 +1,10 @@
 from datetime import date, datetime
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .models.transcript import TranscriptRecord
+from .models.consultation import DoctorApproval, DoctorRecommendations
 
 
 class APIModel(BaseModel):
@@ -62,6 +65,30 @@ class PunctuationResponse(APIModel):
 
 class ConversationRequest(APIModel):
     language: str = Field(default="en", pattern=r"^(en|te)$")
+    consent: bool = False
+
+
+class TranscriptProcessingRequest(APIModel):
+    text: str = Field(max_length=100000)
+
+
+class TranscriptBoundary(APIModel):
+    start: int
+    end: int
+    text: str
+
+
+class DetectedQuestion(APIModel):
+    start: int
+    end: int
+    text: str
+
+
+class TranscriptProcessingResponse(APIModel):
+    processed_transcript: str
+    sentence_boundaries: list[TranscriptBoundary]
+    detected_questions: list[DetectedQuestion]
+    processing_metadata: dict[str, Any]
 
 
 class ConversationQuestion(APIModel):
@@ -129,6 +156,15 @@ class SessionInformation(APIModel):
     created_at: datetime
     updated_at: datetime
     language: str = "en"
+    recording_consent_at: Optional[datetime] = None
+    adaptive_question_consent_at: Optional[datetime] = None
+    consultation_started_at: Optional[datetime] = None
+    patient_id: Optional[str] = None
+    doctor_id: Optional[str] = None
+    recording: Optional[dict[str, Any]] = None
+    transcript: Optional[TranscriptRecord] = None
+    doctor_recommendations: Optional[DoctorRecommendations] = None
+    approval: Optional[DoctorApproval] = None
     information: Optional[PatientInformation] = None
     responses: list[QuestionResponse] = Field(default_factory=list)
     patient_questions: list[PatientQuestionEntry] = Field(default_factory=list)
@@ -166,6 +202,9 @@ class ClinicalSummary(APIModel):
         default_factory=list
     )
     laboratory_findings: list[LaboratoryFinding] = Field(default_factory=list)
+    patient_reported_information: list[str] = Field(default_factory=list)
+    doctor_observations: list[str] = Field(default_factory=list)
+    ai_generated_suggestions: list[str] = Field(default_factory=list)
     ai_generated_clinical_summary: str = ""
     missing_or_unavailable_information: list[str] = Field(default_factory=list)
     doctor_remarks: str = ""
@@ -178,6 +217,8 @@ class ClinicalSummaryRecord(APIModel):
     generated_at: datetime
     is_edited: bool = False
     approved: bool = False
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
 
 
 class ClinicalSummaryUpdate(APIModel):

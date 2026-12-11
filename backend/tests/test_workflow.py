@@ -557,8 +557,11 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.sessions_root = Path(self.temporary_directory.name) / "sessions"
         self.sessions_root.mkdir()
+        self.patients_root = Path(self.temporary_directory.name) / "patients"
         self.storage_patch = patch.object(storage, "SESSIONS_ROOT", self.sessions_root)
         self.storage_patch.start()
+        self.patients_patch = patch.object(storage, "PATIENTS_ROOT", self.patients_root)
+        self.patients_patch.start()
         self.generate_patch = patch.object(
             main, "generate_summary", side_effect=self._generate_summary
         )
@@ -569,12 +572,14 @@ class PatientWorkflowAPITests(unittest.TestCase):
     def tearDown(self):
         self.client_context.__exit__(None, None, None)
         self.generate_patch.stop()
+        self.patients_patch.stop()
         self.storage_patch.stop()
         self.temporary_directory.cleanup()
 
     def _generate_summary(self, **kwargs):
         self.intake_path = kwargs["intake_path"]
         self.intake_text = self.intake_path.read_text(encoding="utf-8")
+        self.transcript_text = kwargs.get("transcript_text")
         return ClinicalSummary(
             patient_information=PatientInformation.model_validate(
                 kwargs["patient_information"]
@@ -594,6 +599,315 @@ class PatientWorkflowAPITests(unittest.TestCase):
         response = self.client.post("/api/patient/session")
         self.assertEqual(response.status_code, 201)
         return response.json()["session_id"]
+
+    def test_doctor_can_register_patient_and_start_linked_consultation(self):
+        profile = self.client.get("/api/doctors/me")
+        self.assertEqual(profile.status_code, 200, profile.text)
+        self.assertTrue(profile.json()["doctor_id"])
+
+        patient = self.client.post(
+            "/api/patients",
+            json={
+                "name": "Workflow Patient",
+                "age": 46,
+                "gender": "Female",
+                "medical_history": ["Asthma"],
+                "existing_conditions": ["Hypertension"],
+                "previous_surgeries": ["Appendectomy"],
+                "current_medications": ["Medication A 5 mg"],
+                "allergies": ["Penicillin"],
+            },
+        )
+        self.assertEqual(patient.status_code, 201, patient.text)
+        patient_id = patient.json()["patient_id"]
+        self.assertEqual(patient.json()["doctor_id"], profile.json()["doctor_id"])
+        self.assertEqual(
+            self.client.get("/api/patients").json()[0]["patient_id"], patient_id
+        )
+
+        started = self.client.post(
+            "/api/consultations",
+            json={"patient_id": patient_id},
+        )
+        self.assertEqual(started.status_code, 201, started.text)
+        consultation_id = started.json()["consultation_id"]
+        self.assertEqual(started.json()["patient_id"], patient_id)
+        self.assertEqual(started.json()["status"], "in_progress")
+
+        consultation = self.client.get(f"/api/consultations/{consultation_id}")
+        self.assertEqual(consultation.status_code, 200, consultation.text)
+        self.assertEqual(consultation.json()["patient_id"], patient_id)
+        session = self.client.get(
+            f"/api/patient/{consultation_id}/information"
+        )
+        information = session.json()["information"]
+        self.assertEqual(information["name"], "Workflow Patient")
+        self.assertEqual(
+            information["medical_conditions"],
+            ["Asthma", "Hypertension"],
+        )
+        self.assertEqual(information["current_medications"], ["Medication A 5 mg"])
+        self.assertIsNotNone(consultation.json()["started_at"])
+        history = self.client.get(
+            f"/api/consultations?patient_id={patient_id}"
+        )
+        self.assertEqual(
+            [entry["consultation_id"] for entry in history.json()],
+            [consultation_id],
+        )
+
+    def test_patient_records_are_scoped_to_the_configured_local_doctor(self):
+        first = self.client.post(
+            "/api/patients",
+            json={"name": "Owned Patient"},
+        )
+        self.assertEqual(first.status_code, 201, first.text)
+        patient_id = first.json()["patient_id"]
+        stored = storage.load_patient(patient_id)
+        stored["doctor_id"] = "another-doctor"
+        storage.save_patient(patient_id, stored)
+
+        self.assertEqual(self.client.get("/api/patients").json(), [])
+        self.assertEqual(
+            self.client.get(f"/api/patients/{patient_id}").status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/consultations",
+                json={"patient_id": patient_id},
+            ).status_code,
+            404,
+        )
+
+    def test_gender_choices_are_validated_persisted_and_legacy_values_load(self):
+        created_records = []
+        for gender in ("Male", "Female", "Other"):
+            response = self.client.post(
+                "/api/patients",
+                json={"name": f"{gender} Patient", "gender": gender},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            created_records.append(response.json())
+            patient_id = response.json()["patient_id"]
+            self.assertEqual(
+                self.client.get(f"/api/patients/{patient_id}").json()["gender"],
+                gender,
+            )
+
+        rejected = self.client.post(
+            "/api/patients",
+            json={"name": "Invalid Gender Patient", "gender": "Non-binary"},
+        )
+        self.assertEqual(rejected.status_code, 422)
+
+        female = created_records[1]
+        consultation = self.client.post(
+            "/api/consultations",
+            json={"patient_id": female["patient_id"]},
+        )
+        self.assertEqual(consultation.status_code, 201, consultation.text)
+        consultation_information = self.client.get(
+            f"/api/patient/{consultation.json()['consultation_id']}/information"
+        )
+        self.assertEqual(
+            consultation_information.json()["information"]["gender"],
+            "Female",
+        )
+
+        legacy = created_records[0]
+        stored_legacy = storage.load_patient(legacy["patient_id"])
+        stored_legacy["gender"] = "Non-binary"
+        storage.save_patient(legacy["patient_id"], stored_legacy)
+        legacy_response = self.client.get(
+            f"/api/patients/{legacy['patient_id']}"
+        )
+        self.assertEqual(legacy_response.status_code, 200, legacy_response.text)
+        self.assertEqual(legacy_response.json()["gender"], "Non-binary")
+
+    def test_audio_chunks_require_recording_consent_and_are_private_files(self):
+        patient = self.client.post(
+            "/api/patients",
+            json={"name": "Recording Consent Patient"},
+        )
+        consultation = self.client.post(
+            "/api/consultations",
+            json={"patient_id": patient.json()["patient_id"]},
+        )
+        consultation_id = consultation.json()["consultation_id"]
+        upload_url = f"/api/consultations/{consultation_id}/audio-chunks"
+        request_fields = {"chunk_index": "0", "duration_seconds": "10"}
+
+        denied = self.client.post(
+            upload_url,
+            data=request_fields,
+            files={"chunk": ("clip.webm", b"audio-bytes", "audio/webm")},
+        )
+        self.assertEqual(denied.status_code, 400)
+
+        self.client.post(
+            f"/api/patient/{consultation_id}/recording-consent",
+            json={"consent": True},
+        )
+        uploaded = self.client.post(
+            upload_url,
+            data=request_fields,
+            files={"chunk": ("clip.webm", b"audio-bytes", "audio/webm")},
+        )
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertEqual(uploaded.json()["byte_count"], len(b"audio-bytes"))
+
+        second_chunk = self.client.post(
+            upload_url,
+            data={"chunk_index": "1", "duration_seconds": "20"},
+            files={"chunk": ("clip.webm", b"second-chunk", "audio/webm")},
+        )
+        self.assertEqual(second_chunk.status_code, 201, second_chunk.text)
+
+        saved = self.client.put(
+            f"/api/consultations/{consultation_id}/recording",
+            json={
+                "status": "stopped",
+                "duration_seconds": 20,
+                "mime_type": "audio/webm",
+                "byte_count": 999999,
+            },
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(
+            saved.json()["recording"]["byte_count"],
+            len(b"audio-bytes") + len(b"second-chunk"),
+        )
+        self.assertEqual(saved.json()["recording"]["audio_chunk_count"], 2)
+        audio_directory = self.sessions_root / consultation_id / "audio"
+        self.assertEqual(
+            sorted(path.name for path in audio_directory.iterdir()),
+            ["chunk_00000.webm", "chunk_00001.webm"],
+        )
+
+    def test_transcript_keeps_raw_processed_and_doctor_edit_separate(self):
+        patient = self.client.post("/api/patients", json={"name": "Transcript Patient"})
+        consultation = self.client.post(
+            "/api/consultations",
+            json={"patient_id": patient.json()["patient_id"]},
+        )
+        consultation_id = consultation.json()["consultation_id"]
+        raw = "మీకు fever ఉందా"
+        created = self.client.post(
+            f"/api/consultations/{consultation_id}/transcript",
+            json={"raw_transcript": raw},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["raw_transcript"], raw)
+        self.assertEqual(created.json()["processed_transcript"], "మీకు fever ఉందా?")
+
+        edited = self.client.put(
+            f"/api/consultations/{consultation_id}/transcript",
+            json={"edited_transcript": "Patient: మీకు fever ఉందా?"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["raw_transcript"], raw)
+        self.assertEqual(edited.json()["processed_transcript"], "మీకు fever ఉందా?")
+        self.assertEqual(
+            edited.json()["edited_transcript"],
+            "Patient: మీకు fever ఉందా?",
+        )
+
+    def test_summary_uses_reviewed_transcript_and_requires_approval_records(self):
+        patient = self.client.post(
+            "/api/patients", json={"name": "Summary Patient", "age": 52}
+        )
+        consultation = self.client.post(
+            "/api/consultations",
+            json={"patient_id": patient.json()["patient_id"]},
+        )
+        consultation_id = consultation.json()["consultation_id"]
+        missing_transcript = self.client.post(
+            f"/api/clinical-summary/{consultation_id}/generate",
+            json={"consent": True},
+        )
+        self.assertEqual(missing_transcript.status_code, 409)
+        self.generate_mock.assert_not_called()
+
+        self.client.post(
+            f"/api/consultations/{consultation_id}/transcript",
+            json={"raw_transcript": "Patient: I have fever for two days"},
+        )
+        corrected = "Patient: I have fever for three days."
+        self.client.put(
+            f"/api/consultations/{consultation_id}/transcript",
+            json={"edited_transcript": corrected},
+        )
+        no_ai_consent = self.client.post(
+            f"/api/clinical-summary/{consultation_id}/generate",
+            json={"consent": False},
+        )
+        self.assertEqual(no_ai_consent.status_code, 400)
+        self.generate_mock.assert_not_called()
+
+        generated = self.client.post(
+            f"/api/clinical-summary/{consultation_id}/generate",
+            json={"consent": True},
+        )
+        self.assertEqual(generated.status_code, 200, generated.text)
+        self.assertEqual(self.transcript_text, corrected)
+
+        rejected_approval = self.client.post(
+            f"/api/consultations/{consultation_id}/approval",
+            json={"approved": True},
+        )
+        self.assertEqual(rejected_approval.status_code, 409)
+
+        recommendations = self.client.put(
+            f"/api/consultations/{consultation_id}/recommendations",
+            json={
+                "doctor_assessment": "Doctor assessment.",
+                "precautions": "Precaution entered by doctor.",
+                "lifestyle_recommendations": "Lifestyle guidance.",
+                "dietary_instructions": "Diet guidance.",
+                "follow_up_instructions": "Follow up in one week.",
+                "additional_observations": "Observed by doctor.",
+            },
+        )
+        self.assertEqual(recommendations.status_code, 200, recommendations.text)
+        self.assertIsNotNone(recommendations.json()["reviewed_at"])
+        approval = self.client.post(
+            f"/api/consultations/{consultation_id}/approval",
+            json={"approved": True},
+        )
+        self.assertEqual(approval.status_code, 200, approval.text)
+        self.assertTrue(approval.json()["approved"])
+        self.assertEqual(approval.json()["approved_by"], "local-doctor")
+        self.assertIsNotNone(approval.json()["approved_at"])
+        summary = self.client.get(
+            f"/api/clinical-summary/{consultation_id}"
+        )
+        self.assertTrue(summary.json()["approved"])
+        self.assertEqual(summary.json()["approved_by"], "local-doctor")
+        pdf_created = self.client.post(
+            f"/api/clinical-summary/{consultation_id}/pdf"
+        )
+        self.assertEqual(pdf_created.status_code, 200, pdf_created.text)
+        pdf_response = self.client.get(
+            f"/api/clinical-summary/{consultation_id}/pdf"
+        )
+        self.assertEqual(pdf_response.status_code, 200)
+        pdf = fitz.open(stream=io.BytesIO(pdf_response.content), filetype="pdf")
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+        for expected in (
+            "Doctor Information",
+            "Local Doctor",
+            "Doctor-Reviewed Consultation Transcript",
+            corrected,
+            "AI-Generated Clinical Summary",
+            "Doctor-Approved Assessment",
+            "Doctor's Precautions",
+            "Lifestyle Recommendations",
+            "Dietary Instructions",
+            "Follow-Up Instructions",
+            "Approval Information",
+        ):
+            self.assertIn(expected, pdf_text)
+        pdf.close()
 
     def test_telugu_language_is_persisted_in_session(self):
         created = self.client.post(
@@ -647,10 +961,38 @@ class PatientWorkflowAPITests(unittest.TestCase):
         ):
             result = self.client.post(
                 f"/api/patient/{session_id}/conversation/next",
-                json={"language": "en"},
+                json={"language": "en", "consent": True},
             )
         self.assertEqual(result.status_code, 502)
         self.assertIn("Generation failed.", result.json()["detail"])
+
+    def test_adaptive_question_requires_explicit_ai_consent(self):
+        session_id = self._create_session()
+        with patch(
+            "backend.app.services.gemini.generate_next_question"
+        ) as generate:
+            result = self.client.post(
+                f"/api/patient/{session_id}/conversation/next",
+                json={"language": "en", "consent": False},
+            )
+        self.assertEqual(result.status_code, 400)
+        generate.assert_not_called()
+
+    def test_recording_consent_is_persisted_and_can_be_revoked(self):
+        session_id = self._create_session()
+        consented = self.client.post(
+            f"/api/patient/{session_id}/recording-consent",
+            json={"consent": True},
+        )
+        self.assertEqual(consented.status_code, 200, consented.text)
+        self.assertIsNotNone(consented.json()["recording_consent_at"])
+
+        revoked = self.client.post(
+            f"/api/patient/{session_id}/recording-consent",
+            json={"consent": False},
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        self.assertIsNone(revoked.json()["recording_consent_at"])
 
     def test_corrected_lab_values_are_persisted_and_labeled(self):
         session_id = self._create_session()

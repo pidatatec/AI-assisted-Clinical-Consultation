@@ -15,6 +15,10 @@ from starlette.responses import Response
 from .config import (
     ALLOWED_EXTENSIONS,
     ALLOWED_ORIGINS,
+    DOCTOR_ID,
+    DOCTOR_NAME,
+    DOCTOR_SPECIALTY,
+    DOCTOR_CLINIC,
     MAX_DOCUMENTS_PER_SESSION,
     MAX_SESSION_UPLOAD_BYTES,
     MAX_UPLOAD_BYTES,
@@ -30,6 +34,8 @@ from .schemas import (
     ConversationRequest,
     PunctuationRequest,
     PunctuationResponse,
+    TranscriptProcessingRequest,
+    TranscriptProcessingResponse,
     PatientQuestionEntry,
     PatientQuestionRequest,
     PatientQuestionResponse,
@@ -46,6 +52,11 @@ from .schemas import (
 from .services.documents import InvalidDocumentError, validate_document
 from .services.documents import extract_report_preview
 from .services.punctuation_service import format_text
+from .services.transcription.text_processing import process_transcript
+from .api.consultations import router as consultations_router
+from .api.doctors import router as doctors_router
+from .api.patients import router as patients_router
+from .api.transcripts import router as transcripts_router
 from .services.gemini import (
     GeminiConfigurationError,
     GeminiGenerationError,
@@ -79,10 +90,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(
-    title="Patient Interaction and Clinical Summary",
+    title="Doctor-Oriented Clinical Consultation Assistant",
     description=(
-        "Local prototype for collecting patient-reported information, "
-        "reviewing medical documents, and preparing a physician-review draft."
+        "Local doctor-led consultation prototype for reviewing transcripts, "
+        "preparing a consent-gated AI summary, and approving a clinical report."
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -94,6 +105,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
+app.include_router(doctors_router)
+app.include_router(patients_router)
+app.include_router(consultations_router)
+app.include_router(transcripts_router)
 
 
 @app.middleware("http")
@@ -128,6 +143,8 @@ def _summary_record(data: dict[str, Any]) -> ClinicalSummaryRecord | None:
         generated_at=data["summary_generated_at"],
         is_edited=data["summary_edited"],
         approved=data.get("summary_approved", False),
+        approved_by=data.get("summary_approved_by"),
+        approved_at=data.get("summary_approved_at"),
     )
 
 
@@ -147,6 +164,26 @@ def _session_response(data: dict[str, Any]) -> SessionInformation:
         created_at=data["created_at"],
         updated_at=data["updated_at"],
         language=data.get("language", "en"),
+        recording_consent_at=data.get("recording_consent_at"),
+        adaptive_question_consent_at=data.get("adaptive_question_consent_at"),
+        consultation_started_at=data.get("consultation_started_at"),
+        patient_id=data.get("patient_id"),
+        doctor_id=data.get("doctor_id"),
+        recording=(
+            {
+                **data["recording"],
+                "audio_chunk_count": len(data.get("audio_chunks", [])),
+            }
+            if data.get("recording")
+            else None
+        ),
+        transcript=data.get("transcript"),
+        doctor_recommendations=data.get("doctor_recommendations"),
+        approval={
+            "approved": data.get("summary_approved", False),
+            "approved_by": data.get("summary_approved_by"),
+            "approved_at": data.get("summary_approved_at"),
+        },
         information=(
             PatientInformation.model_validate(data["information"])
             if data.get("information")
@@ -184,6 +221,8 @@ def _invalidate_summary(data: dict[str, Any]) -> None:
     data["summary_generated_at"] = None
     data["summary_edited"] = False
     data["summary_approved"] = False
+    data["summary_approved_by"] = None
+    data["summary_approved_at"] = None
     data["pdf_filename"] = None
 
 
@@ -287,34 +326,74 @@ def punctuate_text(request: PunctuationRequest) -> PunctuationResponse:
 
 
 @app.post(
+    "/api/transcripts/process",
+    response_model=TranscriptProcessingResponse,
+)
+def process_transcript_text(
+    request: TranscriptProcessingRequest,
+) -> TranscriptProcessingResponse:
+    result = process_transcript(request.text)
+    return TranscriptProcessingResponse(
+        processed_transcript=result.processed_transcript,
+        sentence_boundaries=result.sentence_boundaries,
+        detected_questions=result.detected_questions,
+        processing_metadata=result.processing_metadata,
+    )
+
+
+@app.post(
+    "/api/patient/{session_id}/recording-consent",
+    response_model=SessionInformation,
+)
+def set_recording_consent(
+    session_id: str, request: ConsentRequest
+) -> SessionInformation:
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        data["recording_consent_at"] = (
+            utc_now().isoformat() if request.consent else None
+        )
+        save_session(session_id, data)
+        return _session_response(data)
+
+
+@app.post(
     "/api/patient/{session_id}/conversation/next",
     response_model=ConversationQuestion,
 )
 def next_conversation_question(
     session_id: str, request: ConversationRequest
 ) -> ConversationQuestion:
-    _, data = _session_data(session_id)
-    language = data.get("language", request.language)
+    if not request.consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Patient consent is required before sending information to Gemini.",
+        )
     from .services.gemini import generate_next_question
 
-    try:
-        return ConversationQuestion.model_validate(
-            generate_next_question(
-                data.get("information"),
-                data.get("responses", []),
-                language,
+    with locked_session(session_id):
+        _, data = _session_data(session_id)
+        language = data.get("language", request.language)
+        data["adaptive_question_consent_at"] = utc_now().isoformat()
+        save_session(session_id, data)
+        try:
+            return ConversationQuestion.model_validate(
+                generate_next_question(
+                    data.get("information"),
+                    data.get("responses", []),
+                    language,
+                )
             )
-        )
-    except GeminiConfigurationError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except GeminiGenerationError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    except Exception as error:
-        logger.exception("Adaptive conversation question generation failed.")
-        raise HTTPException(
-            status_code=502,
-            detail="The next question could not be generated. Please retry.",
-        ) from error
+        except GeminiConfigurationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except GeminiGenerationError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        except Exception as error:
+            logger.exception("Adaptive conversation question generation failed.")
+            raise HTTPException(
+                status_code=502,
+                detail="The next question could not be generated. Please retry.",
+            ) from error
 
 
 @app.post(
@@ -592,6 +671,17 @@ def generate_clinical_summary(
             raise HTTPException(
                 status_code=409, detail="Save patient information before generating."
             )
+        transcript = data.get("transcript")
+        transcript_text = (
+            transcript.get("edited_transcript", "").strip()
+            if transcript
+            else ""
+        )
+        if data.get("patient_id") and not transcript_text:
+            raise HTTPException(
+                status_code=409,
+                detail="Save a reviewed consultation transcript before generating the summary.",
+            )
         data["consent_at"] = utc_now().isoformat()
         save_session(session_id, data)
         information = PatientInformation.model_validate(data["information"])
@@ -619,6 +709,7 @@ def generate_clinical_summary(
                     ],
                     session_directory=directory,
                     language=data.get("language", "en"),
+                    transcript_text=transcript_text or None,
                 )
             except GeminiConfigurationError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
@@ -637,6 +728,8 @@ def generate_clinical_summary(
         data["summary_generated_at"] = generated_at
         data["summary_edited"] = False
         data["summary_approved"] = False
+        data["summary_approved_by"] = None
+        data["summary_approved_at"] = None
         data["pdf_filename"] = None
         save_session(session_id, data)
         return _summary_record(data)
@@ -672,6 +765,10 @@ def update_clinical_summary(
             updated_summary != data["original_ai_summary"]
         )
         data["summary_approved"] = update.approved
+        data["summary_approved_by"] = DOCTOR_ID if update.approved else None
+        data["summary_approved_at"] = (
+            utc_now().isoformat() if update.approved else None
+        )
         data["pdf_filename"] = None
         save_session(session_id, data)
         return _summary_record(data)
@@ -691,6 +788,7 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
                 detail="A physician must approve the summary before PDF generation.",
             )
         filename = f"Clinical_Summary_{session_id}.pdf"
+        doctor_recommendations = data.get("doctor_recommendations")
         try:
             build_pdf(
                 summary=ClinicalSummary.model_validate(data["summary"]),
@@ -700,6 +798,30 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
                 is_edited=data["summary_edited"],
                 language=data.get("language", "en"),
                 approved=data.get("summary_approved", False),
+                doctor_name=DOCTOR_NAME if data.get("patient_id") else None,
+                doctor_specialty=DOCTOR_SPECIALTY,
+                doctor_clinic=DOCTOR_CLINIC,
+                consultation_transcript=(
+                    data.get("transcript", {}).get("edited_transcript", "")
+                    if data.get("patient_id")
+                    else ""
+                ),
+                doctor_recommendations=(
+                    doctor_recommendations
+                    if data.get("patient_id")
+                    else None
+                ),
+                approved_by=(
+                    DOCTOR_NAME
+                    if data.get("patient_id")
+                    and data.get("summary_approved_by") == DOCTOR_ID
+                    else None
+                ),
+                approved_at=(
+                    data.get("summary_approved_at")
+                    if data.get("patient_id")
+                    else None
+                ),
             )
         except Exception as error:
             logger.error("Clinical summary PDF generation failed.")

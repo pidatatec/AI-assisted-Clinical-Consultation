@@ -137,6 +137,11 @@ const TELUGU = {
   "The uploaded file is invalid or unsupported.": "అప్‌లోడ్ చేసిన ఫైల్ చెల్లదు లేదా మద్దతు లేదు.",
   "An uploaded file exceeds the allowed size.": "అప్‌లోడ్ చేసిన ఫైల్ అనుమతించిన పరిమాణాన్ని మించింది.",
   "Patient consent is required before AI processing.": "AI ప్రాసెసింగ్‌కు ముందు రోగి సమ్మతి అవసరం.",
+  "Consent to use the microphone": "మైక్రోఫోన్‌ను ఉపయోగించడానికి సమ్మతి",
+  "I agree to use the microphone for this consultation. This consent is separate from sending information to Gemini.": "ఈ సంప్రదింపుకు మైక్రోఫోన్‌ను ఉపయోగించడానికి అంగీకరిస్తున్నాను. ఇది Geminiకి సమాచారం పంపే సమ్మతికి భిన్నమైనది.",
+  "Consent is required before microphone access.": "మైక్రోఫోన్‌ను ఉపయోగించే ముందు సమ్మతి అవసరం.",
+  "Consent before sending consultation details to Gemini": "సంప్రదింపు వివరాలను Geminiకి పంపే ముందు సమ్మతి",
+  "I agree to send the consultation details and previous answers to Gemini to prepare a follow-up question.": "తదుపరి ప్రశ్నను సిద్ధం చేయడానికి సంప్రదింపు వివరాలు మరియు మునుపటి సమాధానాలను Geminiకి పంపడానికి అంగీకరిస్తున్నాను.",
   "Question generation failed. Please retry.": "ప్రశ్నను రూపొందించలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
   "The next question could not be generated. Please retry.": "తదుపరి ప్రశ్నను రూపొందించలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
   "The patient question could not be answered. Please retry.": "రోగి ప్రశ్నకు సమాధానం ఇవ్వలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి.",
@@ -205,6 +210,17 @@ const EMPTY_FORM = {
   current_medications: "",
   known_allergies: "",
 };
+const EMPTY_PATIENT_FORM = {
+  name: "",
+  age: "",
+  gender: "",
+  contact_information: "",
+  medical_history: "",
+  existing_conditions: "",
+  previous_surgeries: "",
+  current_medications: "",
+  allergies: "",
+};
 
 function lines(value) {
   return value
@@ -245,6 +261,13 @@ function informationFromForm(form) {
 export default function App() {
   const [page, setPage] = useState("home");
   const [sessionId, setSessionId] = useState("");
+  const [doctor, setDoctor] = useState(null);
+  const [patients, setPatients] = useState([]);
+  const [consultations, setConsultations] = useState([]);
+  const [selectedPatient, setSelectedPatient] = useState(null);
+  const [patientConsultations, setPatientConsultations] = useState([]);
+  const [patientForm, setPatientForm] = useState(EMPTY_PATIENT_FORM);
+  const [recordingMetadata, setRecordingMetadata] = useState(null);
   const [language, setLanguage] = useState(
     () => window.localStorage.getItem("patientLanguage") || "en",
   );
@@ -258,8 +281,12 @@ export default function App() {
   const [patientQuestions, setPatientQuestions] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [summaryRecord, setSummaryRecord] = useState(null);
+  const [transcriptRecord, setTranscriptRecord] = useState(null);
+  const [doctorRecommendations, setDoctorRecommendations] = useState(null);
+  const [consultationApproval, setConsultationApproval] = useState(null);
   const [pdfUrl, setPdfUrl] = useState("");
   const [consent, setConsent] = useState(false);
+  const [recordingConsent, setRecordingConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -276,9 +303,150 @@ export default function App() {
     }[page];
     return step ?? -1;
   }, [page]);
+  const showLegacyStepper = [
+    "information", "conversation", "documents", "review", "summary", "pdf",
+  ].includes(page);
   const isTemporaryGeminiUnavailable = error.startsWith(
     TEMPORARY_GEMINI_ERROR_PREFIX,
   );
+
+  async function updateRecordingConsent(consented) {
+    const previousConsent = recordingConsent;
+    setRecordingConsent(consented);
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.setRecordingConsent(sessionId, consented);
+      setRecordingConsent(Boolean(saved.recording_consent_at));
+    } catch (requestError) {
+      setRecordingConsent(previousConsent);
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTranscriptAndContinue(rawTranscript) {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = transcriptRecord
+        ? await api.updateTranscript(sessionId, rawTranscript)
+        : await api.createTranscript(sessionId, rawTranscript);
+      setTranscriptRecord(saved);
+      setPage("transcript");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTranscriptEdit(editedTranscript) {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.updateTranscript(sessionId, editedTranscript);
+      setTranscriptRecord(saved);
+      setNotice("Transcript corrections saved.");
+      return true;
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadDashboard() {
+    try {
+      const [profile, registeredPatients, recentConsultations] = await Promise.all([
+        api.getDoctorProfile(),
+        api.listPatients(),
+        api.listConsultations(),
+      ]);
+      setDoctor(profile);
+      setPatients(registeredPatients);
+      setConsultations(recentConsultations);
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    }
+  }
+
+  async function openPatient(patient) {
+    setBusy(true);
+    setError("");
+    try {
+      const [savedPatient, history] = await Promise.all([
+        api.getPatient(patient.patient_id),
+        api.listConsultations(patient.patient_id),
+      ]);
+      setSelectedPatient(savedPatient);
+      setPatientConsultations(history);
+      setPage("patient-details");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePatient(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.createPatient({
+        name: patientForm.name.trim(),
+        age: patientForm.age === "" ? null : Number(patientForm.age),
+        gender: patientForm.gender || null,
+        contact_information: patientForm.contact_information.trim() || null,
+        medical_history: lines(patientForm.medical_history),
+        existing_conditions: lines(patientForm.existing_conditions),
+        previous_surgeries: lines(patientForm.previous_surgeries),
+        current_medications: lines(patientForm.current_medications),
+        allergies: lines(patientForm.allergies),
+      });
+      setPatientForm(EMPTY_PATIENT_FORM);
+      await loadDashboard();
+      await openPatient(saved);
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startConsultation(patient = selectedPatient) {
+    if (!patient) return;
+    setBusy(true);
+    setError("");
+    try {
+      const created = await api.createConsultation(patient.patient_id);
+      const saved = await api.getInformation(created.consultation_id);
+      sessionStorage.setItem("patientSessionId", created.consultation_id);
+      setSessionId(created.consultation_id);
+      setSelectedPatient(patient);
+      setInformation(saved.information);
+      setResponses([]);
+      setPatientQuestions([]);
+      setDocuments([]);
+      setSummaryRecord(null);
+      setTranscriptRecord(saved.transcript || null);
+      setDoctorRecommendations(saved.doctor_recommendations || null);
+      setConsultationApproval(saved.approval || null);
+      setPdfUrl("");
+      setRecordingConsent(Boolean(saved.recording_consent_at));
+      setRecordingMetadata(saved.recording || null);
+      setConsent(false);
+      setPage("live");
+      await loadDashboard();
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function restoreSession(savedId) {
     setBusy(true);
@@ -294,7 +462,25 @@ export default function App() {
       setPatientQuestions(saved.patient_questions || []);
       setDocuments(saved.documents || []);
       setSummaryRecord(saved.summary || null);
-      setPage(saved.summary ? "summary" : saved.information ? "conversation" : "information");
+      setTranscriptRecord(saved.transcript || null);
+      setDoctorRecommendations(saved.doctor_recommendations || null);
+      setConsultationApproval(saved.approval || null);
+      setRecordingConsent(Boolean(saved.recording_consent_at));
+      setRecordingMetadata(saved.recording || null);
+      if (saved.patient_id) {
+        setSelectedPatient(await api.getPatient(saved.patient_id));
+        setPage(
+          saved.summary
+            ? saved.doctor_recommendations
+              ? saved.approval?.approved ? "approval" : "recommendations"
+              : "doctor-summary"
+            : saved.transcript
+              ? "transcript"
+              : "live",
+        );
+      } else {
+        setPage(saved.summary ? "summary" : saved.information ? "conversation" : "information");
+      }
     } catch (requestError) {
       if (requestError.status === 404) {
         sessionStorage.removeItem("patientSessionId");
@@ -317,6 +503,7 @@ export default function App() {
       restoreSession(savedId);
     } else {
       setRestoreChecked(true);
+      loadDashboard();
     }
   }, []);
 
@@ -333,13 +520,20 @@ export default function App() {
       changeLanguage(selectedLanguage);
       sessionStorage.setItem("patientSessionId", created.session_id);
       setSessionId(created.session_id);
+      setSelectedPatient(null);
       setInformation(null);
       setResponses([]);
       setPatientQuestions([]);
       setDocuments([]);
       setSummaryRecord(null);
+      setTranscriptRecord(null);
+      setDoctorRecommendations(null);
+      setConsultationApproval(null);
       setPdfUrl("");
       setConsent(false);
+      setRecordingConsent(false);
+      setRecordingMetadata(null);
+      setSelectedPatient(null);
       setPage("information");
     } catch (requestError) {
       setError(localizedError(requestError, selectedLanguage));
@@ -409,8 +603,9 @@ export default function App() {
       setResponses(saved.responses);
       const generated = await api.generateSummary(sessionId);
       setSummaryRecord(generated);
+      setConsultationApproval({ approved: false, approved_by: null, approved_at: null });
       setPdfUrl("");
-      setPage("summary");
+      setPage(selectedPatient ? "doctor-summary" : "summary");
     } catch (requestError) {
       setError(localizedError(requestError, language));
     } finally {
@@ -449,6 +644,53 @@ export default function App() {
     }
   }
 
+  async function saveDoctorRecommendations(recommendations) {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.saveDoctorRecommendations(sessionId, recommendations);
+      setDoctorRecommendations(saved);
+      setConsultationApproval({ approved: false, approved_by: null, approved_at: null });
+      setPage("approval");
+      return true;
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveConsultation() {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.approveConsultation(sessionId, true);
+      setConsultationApproval(saved);
+      setSummaryRecord((current) => current
+        ? { ...current, approved: true, approved_by: saved.approved_by, approved_at: saved.approved_at }
+        : current);
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createDoctorPdf() {
+    setBusy(true);
+    setError("");
+    try {
+      const pdf = await api.createPdf(sessionId);
+      setPdfUrl(pdf.download_url);
+      setPage("pdf");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function makePdf(updatedSummary, approved) {
     const saved = await saveEditedSummary(updatedSummary, approved);
     if (!saved) return;
@@ -480,8 +722,15 @@ export default function App() {
       setPatientQuestions([]);
       setDocuments([]);
       setSummaryRecord(null);
+      setTranscriptRecord(null);
+      setDoctorRecommendations(null);
+      setConsultationApproval(null);
       setPdfUrl("");
       setPage("home");
+      setSelectedPatient(null);
+      setRecordingMetadata(null);
+      setRecordingConsent(false);
+      await loadDashboard();
     } catch (requestError) {
       setError(localizedError(requestError, language));
     } finally {
@@ -505,12 +754,22 @@ export default function App() {
           }}
         >
           <span className="brand-mark" aria-hidden="true">C</span>
-          <span>CareNote <small>{tr(language, "Patient interaction")}</small></span>
+          <span>CareNote <small>Doctor consultation assistant</small></span>
         </a>
-        <div className="header-note">{tr(language, "Clinical documentation draft · Local prototype")}</div>
+        <div className="header-note">
+          {doctor?.name || "Local Doctor"} · Local prototype
+          <select
+            aria-label="Interface language"
+            value={language}
+            onChange={(event) => changeLanguage(event.target.value)}
+          >
+            <option value="en">English</option>
+            <option value="te">తెలుగు</option>
+          </select>
+        </div>
       </header>
 
-      {page !== "home" && (
+      {showLegacyStepper && (
         <nav className="stepper" aria-label={tr(language, "Consultation progress")}>
           {STEPS.map((step, index) => (
             <div
@@ -541,12 +800,93 @@ export default function App() {
         {notice && <div className="alert alert-success" role="status">{notice}</div>}
 
         {page === "home" && (
-          <HomePage
+          <DoctorDashboardPage
             busy={busy}
-            hasSavedSession={Boolean(sessionId)}
-            onStart={sessionId ? () => restoreSession(sessionId) : beginSession}
+            doctor={doctor}
+            patients={patients}
+            consultations={consultations}
+            onAddPatient={() => {
+              setPatientForm(EMPTY_PATIENT_FORM);
+              setPage("patient-registration");
+            }}
+            onSelectPatient={openPatient}
+            onOpenConsultation={(consultationId) => restoreSession(consultationId)}
+            onStartLegacy={beginSession}
             language={language}
-            setLanguage={changeLanguage}
+            onRefresh={loadDashboard}
+          />
+        )}
+        {page === "patient-registration" && (
+          <PatientRegistrationPage
+            form={patientForm}
+            setForm={setPatientForm}
+            busy={busy}
+            onBack={() => setPage("home")}
+            onSubmit={savePatient}
+          />
+        )}
+        {page === "patient-details" && selectedPatient && (
+          <PatientDetailsPage
+            patient={selectedPatient}
+            consultationId={sessionId}
+            consultations={patientConsultations}
+            busy={busy}
+            onBack={() => setPage("home")}
+            onStart={() => startConsultation(selectedPatient)}
+          />
+        )}
+        {page === "live" && selectedPatient && (
+          <LiveConsultationPage
+            patient={selectedPatient}
+            sessionId={sessionId}
+            recordingConsent={recordingConsent}
+            onRecordingConsentChange={updateRecordingConsent}
+            recordingMetadata={recordingMetadata}
+            onRecordingMetadata={setRecordingMetadata}
+            busy={busy}
+            language={language}
+            onBack={() => setPage("patient-details")}
+            onContinue={saveTranscriptAndContinue}
+          />
+        )}
+        {page === "transcript" && transcriptRecord && (
+          <TranscriptReviewPage
+            record={transcriptRecord}
+            busy={busy}
+            language={language}
+            onBack={() => setPage("live")}
+            onSave={saveTranscriptEdit}
+            onContinue={() => setPage("documents")}
+          />
+        )}
+        {page === "doctor-summary" && summaryRecord && (
+          <DoctorSummaryPage
+            record={summaryRecord}
+            busy={busy}
+            onBack={() => setPage("transcript")}
+            onSave={saveEditedSummary}
+            onContinue={() => setPage("recommendations")}
+          />
+        )}
+        {page === "recommendations" && summaryRecord && (
+          <DoctorRecommendationsPage
+            record={doctorRecommendations}
+            busy={busy}
+            onBack={() => setPage("doctor-summary")}
+            onContinue={saveDoctorRecommendations}
+          />
+        )}
+        {page === "approval" && summaryRecord && (
+          <ConsultationApprovalPage
+            patient={selectedPatient}
+            summary={summaryRecord.summary}
+            recommendations={doctorRecommendations}
+            approval={consultationApproval}
+            doctor={doctor}
+            busy={busy}
+            onBack={() => setPage("recommendations")}
+            onApprove={approveConsultation}
+            onGeneratePdf={createDoctorPdf}
           />
         )}
         {page === "information" && (
@@ -565,6 +905,8 @@ export default function App() {
             patientQuestions={patientQuestions}
             setPatientQuestions={setPatientQuestions}
             sessionId={sessionId}
+            recordingConsent={recordingConsent}
+            onRecordingConsentChange={updateRecordingConsent}
             language={language}
             busy={busy}
             onBack={() => setPage("information")}
@@ -580,7 +922,7 @@ export default function App() {
             setBusy={setBusy}
             setError={setError}
             language={language}
-            onBack={() => setPage("conversation")}
+            onBack={() => setPage(selectedPatient ? "transcript" : "conversation")}
             onContinue={() => setPage("review")}
           />
         )}
@@ -636,6 +978,656 @@ function PageHeading({ eyebrow, title, description }) {
       <h1>{title}</h1>
       {description && <p>{description}</p>}
     </div>
+  );
+}
+
+function DoctorDashboardPage({
+  busy,
+  doctor,
+  patients,
+  consultations,
+  onAddPatient,
+  onSelectPatient,
+  onOpenConsultation,
+  onStartLegacy,
+  language,
+  onRefresh,
+}) {
+  return (
+    <section className="content-card doctor-dashboard">
+      <div className="dashboard-welcome">
+        <div>
+          <span className="eyebrow">DOCTOR WORKSPACE</span>
+          <h1>Good day, {doctor?.name || "Doctor"}</h1>
+          <p>
+            {doctor?.specialty || "Consultations"}{doctor?.clinic ? ` · ${doctor.clinic}` : ""}
+          </p>
+        </div>
+        <div className="button-group">
+          <button className="button button-secondary" type="button" onClick={onRefresh} disabled={busy}>
+            Refresh
+          </button>
+          <button className="button button-primary" type="button" onClick={onAddPatient} disabled={busy}>
+            Register patient
+          </button>
+        </div>
+      </div>
+      <div className="dashboard-stats">
+        <div><b>{patients.length}</b><span>Patients</span></div>
+        <div><b>{consultations.length}</b><span>Consultations</span></div>
+        <div><b>{consultations.filter((item) => item.status === "in_progress").length}</b><span>In progress</span></div>
+      </div>
+      <section className="dashboard-section">
+        <div className="section-title"><h2>Patients</h2><span>{patients.length} registered</span></div>
+        {patients.length ? (
+          <div className="dashboard-list">
+            {patients.map((patient) => (
+              <article className="dashboard-row" key={patient.patient_id}>
+                <div className="patient-avatar" aria-hidden="true">{patient.name.slice(0, 1).toUpperCase()}</div>
+                <div className="dashboard-row-copy">
+                  <b>{patient.name}</b>
+                  <small>
+                    {patient.age == null ? "Age not provided" : `${patient.age} years`}
+                    {patient.gender ? ` · ${patient.gender}` : ""}
+                    {patient.contact_information ? ` · ${patient.contact_information}` : ""}
+                  </small>
+                </div>
+                <button className="button button-secondary" type="button" onClick={() => onSelectPatient(patient)}>
+                  View history
+                </button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="dashboard-empty">
+            <b>No patients registered yet</b>
+            <p>Add a patient record before starting a consultation.</p>
+            <button className="button button-primary" type="button" onClick={onAddPatient}>Register first patient</button>
+          </div>
+        )}
+      </section>
+      <section className="dashboard-section">
+        <div className="section-title"><h2>Recent consultations</h2><span>{consultations.length} records</span></div>
+        {consultations.length ? (
+          <div className="dashboard-list">
+            {consultations.slice(0, 8).map((consultation) => (
+              <article className="dashboard-row consultation-row" key={consultation.consultation_id}>
+                <div className="dashboard-row-copy">
+                  <b>{consultation.patient_name}</b>
+                  <small>{new Date(consultation.started_at).toLocaleString(language === "te" ? "te-IN" : "en-US")}</small>
+                </div>
+                <span className={`consultation-status status-${consultation.status}`}>{consultation.status.replace("_", " ")}</span>
+                <button className="button button-quiet" type="button" onClick={() => onOpenConsultation(consultation.consultation_id)}>
+                  Open
+                </button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="dashboard-empty"><p>No consultations have been recorded.</p></div>
+        )}
+      </section>
+      <button className="text-button legacy-entry" type="button" onClick={() => onStartLegacy(language)}>
+        Open the existing standalone intake workflow
+      </button>
+      <p className="privacy-note">
+        Local single-doctor prototype only. This build has no sign-in or production access control and must not be used with real patient data.
+      </p>
+    </section>
+  );
+}
+
+function PatientRegistrationPage({ form, setForm, busy, onBack, onSubmit }) {
+  const update = (field) => (event) =>
+    setForm((current) => ({ ...current, [field]: event.target.value }));
+  const listFields = [
+    ["medical_history", "Relevant medical history"],
+    ["existing_conditions", "Existing conditions"],
+    ["previous_surgeries", "Previous surgeries"],
+    ["current_medications", "Current medications"],
+    ["allergies", "Known allergies"],
+  ];
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="PATIENT MANAGEMENT" title="Register a patient" description="Enter only information provided or confirmed by the patient. Each patient record remains associated with this local doctor profile." />
+      <form className="form-grid" onSubmit={onSubmit}>
+        <label className="field">
+          <span>Patient name *</span>
+          <input required maxLength="120" value={form.name} onChange={update("name")} />
+        </label>
+        <label className="field">
+          <span>Age</span>
+          <input type="number" min="0" max="130" value={form.age} onChange={update("age")} />
+        </label>
+        <label className="field">
+          <span>Gender</span>
+          <select value={form.gender} onChange={update("gender")}>
+            <option value="">Select gender</option>
+            <option value="Male">Male</option>
+            <option value="Female">Female</option>
+            <option value="Other">Other</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Contact details</span>
+          <input maxLength="200" value={form.contact_information} onChange={update("contact_information")} />
+        </label>
+        <div className="form-divider"><span>Medical history</span></div>
+        {listFields.map(([key, label]) => (
+          <label className="field" key={key}>
+            <span>{label}</span>
+            <textarea rows="3" value={form[key]} onChange={update(key)} placeholder="One item per line; leave blank if not provided" />
+          </label>
+        ))}
+        <div className="form-actions full-width">
+          <button className="button button-quiet" type="button" onClick={onBack}>Back to dashboard</button>
+          <button className="button button-primary" type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save patient"}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function PatientDetailsPage({ patient, consultations, busy, onBack, onStart }) {
+  const items = [
+    ["Relevant history", patient.medical_history],
+    ["Existing conditions", patient.existing_conditions],
+    ["Previous surgeries", patient.previous_surgeries],
+    ["Current medications", patient.current_medications],
+    ["Known allergies", patient.allergies],
+  ];
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="PATIENT RECORD" title={patient.name} description="Review patient-provided details and previous consultations before starting a new visit." />
+      <div className="patient-detail-grid">
+        <div><span>Age</span><b>{patient.age ?? "Not provided"}</b></div>
+        <div><span>Gender</span><b>{patient.gender || "Not provided"}</b></div>
+        <div><span>Contact</span><b>{patient.contact_information || "Not provided"}</b></div>
+        <div><span>Patient ID</span><b className="detail-id">{patient.patient_id}</b></div>
+      </div>
+      <div className="review-grid patient-history-grid">
+        {items.map(([label, values]) => (
+          <section className="review-card" key={label}>
+            <h2>{label}</h2>
+            {values?.length ? values.map((value, index) => <p key={`${label}-${index}`}>{value}</p>) : <p className="muted">Not provided</p>}
+          </section>
+        ))}
+      </div>
+      <section className="dashboard-section">
+        <div className="section-title"><h2>Consultation history</h2><span>{consultations.length} visits</span></div>
+        {consultations.length ? consultations.map((item) => (
+          <div className="history-item" key={item.consultation_id}>
+            <span>{new Date(item.started_at).toLocaleString()}</span>
+            <b>{item.status.replace("_", " ")}</b>
+            <code>{item.consultation_id}</code>
+          </div>
+        )) : <p className="muted">No previous consultations.</p>}
+      </section>
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack}>Back to dashboard</button>
+        <button className="button button-primary" type="button" onClick={onStart} disabled={busy}>Start consultation</button>
+      </div>
+    </section>
+  );
+}
+
+function formatDuration(seconds) {
+  const total = Math.floor(seconds || 0);
+  return `${String(Math.floor(total / 3600)).padStart(2, "0")}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function LiveConsultationPage({
+  patient,
+  sessionId,
+  recordingConsent,
+  onRecordingConsentChange,
+  recordingMetadata,
+  onRecordingMetadata,
+  busy,
+  onBack,
+  onContinue,
+}) {
+  const [status, setStatus] = useState(() =>
+    recordingMetadata?.status === "recording" ||
+    recordingMetadata?.status === "paused" ||
+    recordingMetadata?.status === "stopped"
+      ? "stopped"
+      : "idle",
+  );
+  const [duration, setDuration] = useState(recordingMetadata?.duration_seconds || 0);
+  const [transcriptDraft, setTranscriptDraft] = useState("");
+  const [localError, setLocalError] = useState("");
+  const [finalizing, setFinalizing] = useState(false);
+  const startingRef = useRef(false);
+  const mediaRecorderRef = useRef(null);
+  const streamRef = useRef(null);
+  const uploadQueueRef = useRef(Promise.resolve());
+  const metadataQueueRef = useRef(Promise.resolve());
+  const uploadErrorRef = useRef(null);
+  const chunkIndexRef = useRef(recordingMetadata?.audio_chunk_count || 0);
+  const byteCountRef = useRef(recordingMetadata?.byte_count || 0);
+  const mimeTypeRef = useRef(recordingMetadata?.mime_type || "");
+  const durationRef = useRef(duration);
+
+  useEffect(() => {
+    durationRef.current = duration;
+  }, [duration]);
+
+  useEffect(() => {
+    if (status !== "recording") return undefined;
+    const timer = window.setInterval(() => setDuration((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  useEffect(() => () => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  async function storeMetadata(nextStatus) {
+    const metadata = {
+      status: nextStatus,
+      duration_seconds: durationRef.current,
+      mime_type: mimeTypeRef.current,
+      byte_count: byteCountRef.current,
+    };
+    const request = metadataQueueRef.current.then(
+      () => api.saveRecordingMetadata(sessionId, metadata),
+      () => api.saveRecordingMetadata(sessionId, metadata),
+    );
+    metadataQueueRef.current = request.then(
+      () => undefined,
+      () => undefined,
+    );
+    const saved = await request;
+    onRecordingMetadata(saved.recording);
+  }
+
+  async function startRecording() {
+    if (startingRef.current || status === "recording" || status === "paused") return;
+    setLocalError("");
+    if (!recordingConsent) {
+      setLocalError("Explicit patient recording consent is required.");
+      return;
+    }
+    startingRef.current = true;
+    setStatus("initializing");
+    let stream = null;
+    let started = false;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Microphone access is not available in this browser.");
+      }
+      if (typeof MediaRecorder === "undefined") {
+        throw new Error("Audio recording is not supported by this browser.");
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const preferredType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+        .find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(stream, preferredType ? { mimeType: preferredType } : undefined);
+      mediaRecorderRef.current = recorder;
+      mimeTypeRef.current = recorder.mimeType || "audio/webm";
+      uploadErrorRef.current = null;
+      recorder.ondataavailable = (event) => {
+        if (!event.data.size) return;
+        const index = chunkIndexRef.current++;
+        const chunkDuration = durationRef.current;
+        uploadQueueRef.current = uploadQueueRef.current.then(async () => {
+          try {
+            const result = await api.uploadAudioChunk(
+              sessionId,
+              event.data,
+              index,
+              chunkDuration,
+            );
+            byteCountRef.current += result.byte_count;
+          } catch (requestError) {
+            uploadErrorRef.current = requestError;
+            setLocalError(localizedError(requestError, "en"));
+          }
+        });
+      };
+      recorder.onerror = () => {
+        setLocalError("Audio recording failed. Check microphone access and retry.");
+        if (recorder.state !== "inactive") recorder.stop();
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (streamRef.current === stream) streamRef.current = null;
+        setStatus("stopped");
+        setFinalizing(true);
+        try {
+          await uploadQueueRef.current;
+          await storeMetadata("stopped");
+          if (uploadErrorRef.current) throw uploadErrorRef.current;
+        } catch (requestError) {
+          setLocalError(localizedError(requestError, "en"));
+        } finally {
+          setFinalizing(false);
+        }
+      };
+      recorder.start(10000);
+      started = true;
+      setStatus("recording");
+      try {
+        await storeMetadata("recording");
+      } catch {
+        setLocalError("Recording started, but its status could not be saved. Audio chunks will continue uploading.");
+      }
+    } catch (requestError) {
+      const recorder = mediaRecorderRef.current;
+      if (!started) {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+        stream?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        mediaRecorderRef.current = null;
+        setStatus("idle");
+      }
+      if (requestError?.name === "NotAllowedError" || requestError?.name === "PermissionDeniedError") {
+        setLocalError("Microphone permission was denied. Allow access and retry.");
+      } else if (requestError?.name === "NotFoundError" || requestError?.name === "DevicesNotFoundError") {
+        setLocalError("No microphone was found. Connect a microphone and retry.");
+      } else {
+        setLocalError(requestError?.message || "The microphone could not be accessed. Check its connection and permission.");
+      }
+    } finally {
+      startingRef.current = false;
+    }
+  }
+
+  async function pauseRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    recorder.pause();
+    setStatus("paused");
+    try {
+      await storeMetadata("paused");
+    } catch (requestError) {
+      setLocalError(localizedError(requestError, "en"));
+    }
+  }
+
+  async function resumeRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "paused") return;
+    recorder.resume();
+    setStatus("recording");
+    try {
+      await storeMetadata("recording");
+    } catch (requestError) {
+      setLocalError(localizedError(requestError, "en"));
+    }
+  }
+
+  function stopRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+  }
+
+  return (
+    <section className="content-card live-consultation">
+      <PageHeading eyebrow="LIVE CONSULTATION" title={`Consultation with ${patient.name}`} description="Record the natural conversation only after consent. Audio is stored locally in ordered chunks; speech recognition is not required." />
+      <div className="consultation-meta">
+        <span><b>Consultation ID</b><code>{sessionId}</code></span>
+        <span><b>Started</b>{new Date(recordingMetadata?.updated_at || Date.now()).toLocaleString()}</span>
+      </div>
+      <label className="consent-box">
+        <input
+          type="checkbox"
+          checked={recordingConsent}
+          disabled={busy || status === "initializing" || status === "recording" || status === "paused"}
+          onChange={(event) => onRecordingConsentChange(event.target.checked)}
+        />
+        <span>
+          <b>Patient consent to record</b>
+          <small>Confirm that the patient has explicitly agreed to audio recording. This is separate from consent to send information to Gemini.</small>
+        </span>
+      </label>
+      <div className={`recording-panel recording-${status}`}>
+        <span className="recording-indicator" aria-hidden="true" />
+        <div><b>{status === "initializing" ? "Requesting microphone…" : status === "recording" ? "Recording" : status === "paused" ? "Paused" : status === "stopped" ? "Recording stopped" : "Ready to record"}</b><small>{status === "recording" ? "Audio is being captured and saved locally in chunks." : status === "initializing" ? "Waiting for microphone permission." : "Check consent and microphone access before starting."}</small></div>
+        <strong className="recording-duration">{formatDuration(duration)}</strong>
+      </div>
+      {localError && <p className="alert alert-error" role="alert">{localError}</p>}
+      <div className="recording-controls">
+        {(status === "idle" || status === "initializing") && <button className="button button-primary" type="button" disabled={!recordingConsent || busy || status === "initializing" || finalizing} onClick={startRecording}>{status === "initializing" ? "Requesting microphone…" : "Start recording"}</button>}
+        {status === "recording" && <>
+          <button className="button button-secondary" type="button" onClick={pauseRecording}>Pause</button>
+          <button className="button button-danger" type="button" onClick={stopRecording}>Stop recording</button>
+        </>}
+        {status === "paused" && <>
+          <button className="button button-primary" type="button" onClick={resumeRecording}>Resume</button>
+          <button className="button button-danger" type="button" onClick={stopRecording}>Stop recording</button>
+        </>}
+        {status === "stopped" && <button className="button button-secondary" type="button" disabled={!recordingConsent || busy || finalizing} onClick={startRecording}>Start a new recording</button>}
+      </div>
+      <label className="field transcript-draft">
+        <span>Consultation transcript or notes</span>
+        <small>Browser speech recognition is not automatic here. Enter or paste the transcript; raw content is retained separately from punctuation and doctor edits.</small>
+        <textarea rows="10" maxLength="100000" value={transcriptDraft} onChange={(event) => setTranscriptDraft(event.target.value)} placeholder="Enter the conversation transcript or consultation notes…" />
+      </label>
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack} disabled={status === "recording" || status === "paused"}>Back to patient record</button>
+        <button className="button button-primary" type="button" disabled={busy || finalizing || status === "recording" || status === "paused"} onClick={() => onContinue(transcriptDraft)}>
+          {busy || finalizing ? "Saving…" : "Continue to transcript review"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function TranscriptReviewPage({ record, busy, onBack, onSave, onContinue }) {
+  const [editedTranscript, setEditedTranscript] = useState(record.edited_transcript);
+  useEffect(() => setEditedTranscript(record.edited_transcript), [record]);
+  const hasChanges = editedTranscript !== record.edited_transcript;
+
+  async function saveAndContinue() {
+    if (hasChanges) {
+      const saved = await onSave(editedTranscript);
+      if (!saved) return;
+    }
+    onContinue();
+  }
+
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="TRANSCRIPT REVIEW" title="Review and correct the transcript" description="Original recognition text and rule-processed text are preserved separately. Editing below changes only the doctor-reviewed transcript." />
+      <div className="transcript-source">
+        <label className="field">
+          <span>Original transcript</span>
+          <textarea rows="6" value={record.raw_transcript || ""} readOnly />
+        </label>
+        <label className="field">
+          <span>Rule-processed transcript</span>
+          <textarea rows="6" value={record.processed_transcript || ""} readOnly />
+        </label>
+      </div>
+      <label className="field">
+        <span>Doctor-corrected transcript</span>
+        <small>Speaker identities are not inferred. Add explicit “Doctor:” or “Patient:” labels only when confirmed.</small>
+        <textarea rows="10" maxLength="100000" value={editedTranscript} onChange={(event) => setEditedTranscript(event.target.value)} />
+      </label>
+      {record.segments?.length > 0 && (
+        <section className="summary-section">
+          <h2>Available segment timestamps and labels</h2>
+          {record.segments.map((segment, index) => (
+            <p key={`segment-${index}`}>
+              {segment.start_seconds == null ? "" : `${formatDuration(segment.start_seconds)} `}
+              {segment.speaker ? `${segment.speaker}: ` : ""}
+              {segment.text}
+            </p>
+          ))}
+        </section>
+      )}
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack}>Back to recording</button>
+        <div className="button-group">
+          <button className="button button-secondary" type="button" disabled={busy || !hasChanges} onClick={() => onSave(editedTranscript)}>Save transcript</button>
+          <button className="button button-primary" type="button" disabled={busy} onClick={saveAndContinue}>Continue to consultation notes</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DoctorSummaryPage({ record, busy, onBack, onSave, onContinue }) {
+  const [draft, setDraft] = useState(record.summary.ai_generated_clinical_summary || "");
+  useEffect(() => {
+    setDraft(record.summary.ai_generated_clinical_summary || "");
+  }, [record]);
+  const changed = draft !== record.summary.ai_generated_clinical_summary;
+  const updatedSummary = {
+    ...record.summary,
+    ai_generated_clinical_summary: draft,
+  };
+
+  async function continueToRecommendations() {
+    if (changed) {
+      const saved = await onSave(updatedSummary, false);
+      if (!saved) return;
+    }
+    onContinue();
+  }
+
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="AI CLINICAL SUMMARY" title="Review the AI-generated draft" description="This structured summary is a draft based on the corrected transcript and patient record. It is not a diagnosis; the doctor remains responsible for clinical decisions." />
+      <SummaryPatientCard information={record.summary.patient_information} language="en" />
+      <SummarySection title="Patient-reported information" items={record.summary.patient_reported_information} language="en" />
+      <SummarySection title="Chief complaints" items={record.summary.chief_complaints} language="en" />
+      <SummarySection title="Symptoms and duration" text={record.summary.history_of_present_illness} language="en" />
+      <SummarySection title="Associated symptoms" items={record.summary.associated_symptoms} language="en" />
+      <SummarySection title="Relevant medical history" items={record.summary.relevant_medical_history} language="en" />
+      <SummarySection title="Doctor observations (explicitly labeled statements only)" items={record.summary.doctor_observations} language="en" />
+      <SummarySection title="AI-generated suggestions for doctor review — not diagnoses" items={record.summary.ai_generated_suggestions} language="en" />
+      <SummarySection title="Missing or unclear information" items={record.summary.missing_or_unavailable_information} language="en" />
+      <label className="field ai-summary-editor">
+        <span>AI-generated clinical summary · editable by the doctor</span>
+        <small>Changes remain visibly identified as doctor edits; the original AI draft is retained.</small>
+        <textarea rows="9" value={draft} onChange={(event) => setDraft(event.target.value)} />
+      </label>
+      <p className="draft-disclaimer">AI-generated suggestions are informational only. Do not treat them as confirmed findings, diagnoses, or prescriptions.</p>
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack}>Back to transcript</button>
+        <div className="button-group">
+          {changed && <button className="button button-secondary" type="button" disabled={busy} onClick={() => onSave(updatedSummary, false)}>Save summary edits</button>}
+          <button className="button button-primary" type="button" disabled={busy} onClick={continueToRecommendations}>Continue to doctor recommendations</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DoctorRecommendationsPage({ record, busy, onBack, onContinue }) {
+  const fields = [
+    ["doctor_assessment", "Doctor-approved assessment"],
+    ["precautions", "Precautions"],
+    ["lifestyle_recommendations", "Lifestyle recommendations"],
+    ["dietary_instructions", "Dietary instructions"],
+    ["follow_up_instructions", "Follow-up instructions"],
+    ["additional_observations", "Additional observations"],
+  ];
+  const [form, setForm] = useState(() => Object.fromEntries(
+    fields.map(([key]) => [key, record?.[key] || ""]),
+  ));
+  useEffect(() => {
+    setForm(Object.fromEntries(fields.map(([key]) => [key, record?.[key] || ""])));
+  }, [record]);
+
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="DOCTOR-ENTERED CONTENT" title="Precautions and recommendations" description="These fields are entered or confirmed by the doctor. They are never generated or completed by AI." />
+      <form className="form-grid" onSubmit={(event) => {
+        event.preventDefault();
+        onContinue(form);
+      }}>
+        {fields.map(([key, label]) => (
+          <label className="field full-width" key={key}>
+            <span>{label}</span>
+            <textarea rows={key === "doctor_assessment" ? 4 : 3} maxLength="10000" value={form[key]} onChange={(event) => setForm((current) => ({ ...current, [key]: event.target.value }))} placeholder="Enter only what you have reviewed or confirmed" />
+          </label>
+        ))}
+        <div className="form-actions full-width">
+          <button className="button button-quiet" type="button" onClick={onBack}>Back to AI summary</button>
+          <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save and review consultation"}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function ConsultationApprovalPage({
+  patient,
+  consultationId,
+  summary,
+  recommendations,
+  approval,
+  doctor,
+  busy,
+  onBack,
+  onApprove,
+  onGeneratePdf,
+}) {
+  const [confirmed, setConfirmed] = useState(Boolean(approval?.approved));
+  useEffect(() => setConfirmed(Boolean(approval?.approved)), [approval]);
+  const sections = [
+    ["Doctor-approved assessment", recommendations?.doctor_assessment],
+    ["Precautions", recommendations?.precautions],
+    ["Lifestyle recommendations", recommendations?.lifestyle_recommendations],
+    ["Dietary instructions", recommendations?.dietary_instructions],
+    ["Follow-up instructions", recommendations?.follow_up_instructions],
+    ["Additional observations", recommendations?.additional_observations],
+  ];
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="FINAL REVIEW" title="Review and approve consultation" description="Verify AI-generated material and doctor-entered recommendations separately. Approval is recorded with the local doctor profile and timestamp." />
+      <div className="summary-patient">
+        <span className="eyebrow">PATIENT</span>
+        <h2>{patient?.name || summary.patient_information.name}</h2>
+        <p>Consultation ID: {consultationId}</p>
+      </div>
+      <section className="review-section ai-content">
+        <h2>AI-generated clinical summary (draft)</h2>
+        <p>{summary.ai_generated_clinical_summary || "Not provided"}</p>
+        <h3>AI-generated suggestions for doctor review — not diagnoses</h3>
+        {summary.ai_generated_suggestions?.length
+          ? summary.ai_generated_suggestions.map((item, index) => <p key={`suggestion-${index}`}>{item}</p>)
+          : <p className="muted">Not provided</p>}
+      </section>
+      <section className="review-section doctor-content">
+        <h2>Doctor-entered and doctor-approved content</h2>
+        {sections.map(([title, value]) => (
+          <div className="approval-item" key={title}>
+            <b>{title}</b><p>{value || "Not provided"}</p>
+          </div>
+        ))}
+      </section>
+      {approval?.approved && (
+        <p className="alert alert-success" role="status">
+          Approved by {doctor?.name || approval.approved_by} · {approval.approved_at ? new Date(approval.approved_at).toLocaleString() : "Timestamp unavailable"}
+        </p>
+      )}
+      {!approval?.approved && (
+        <label className="consent-box">
+          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          <span>
+            <b>Doctor approval</b>
+            <small>I reviewed the transcript, summary, assessment, precautions, and follow-up information. This record reflects my clinical judgment.</small>
+          </span>
+        </label>
+      )}
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack}>Edit recommendations</button>
+        <div className="button-group">
+          {!approval?.approved && <button className="button button-primary" type="button" disabled={!confirmed || busy} onClick={onApprove}>Approve consultation</button>}
+          <button className="button button-primary" type="button" disabled={!approval?.approved || busy} onClick={onGeneratePdf}>Generate final PDF</button>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -760,6 +1752,8 @@ function ConversationPage({
   patientQuestions,
   setPatientQuestions,
   sessionId,
+  recordingConsent,
+  onRecordingConsentChange,
   language,
   busy,
   onBack,
@@ -775,6 +1769,7 @@ function ConversationPage({
   const [patientQuestionText, setPatientQuestionText] = useState("");
   const [askingPatientQuestion, setAskingPatientQuestion] = useState(false);
   const [patientQuestionConsent, setPatientQuestionConsent] = useState(false);
+  const [adaptiveQuestionConsent, setAdaptiveQuestionConsent] = useState(false);
   const recognitionRef = useRef(null);
   const current = responses[index] || { question: "", answer: "", original_transcription: "" };
   const te = language === "te";
@@ -860,6 +1855,10 @@ function ConversationPage({
   }
 
   function startRecording(mode) {
+    if (!recordingConsent) {
+      setSpeechError(tr(language, "Consent is required before microphone access."));
+      return;
+    }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setSpeechError(tr(language, "Voice recognition is not supported by this browser."));
@@ -902,6 +1901,10 @@ function ConversationPage({
   }
 
   async function requestNextQuestion() {
+    if (!adaptiveQuestionConsent) {
+      setSpeechError(tr(language, "Patient consent is required before AI processing."));
+      return;
+    }
     try {
       const normalized = responses.map((response) => ({
         ...response,
@@ -909,7 +1912,8 @@ function ConversationPage({
       }));
       const saved = await api.saveResponses(sessionId, normalized);
       setResponses(saved.responses);
-      const next = await api.nextQuestion(sessionId, language);
+      const next = await api.nextQuestion(sessionId, language, true);
+      setAdaptiveQuestionConsent(false);
       if (next.enough_information) {
         setIntakeComplete(true);
       } else {
@@ -962,6 +1966,18 @@ function ConversationPage({
         title={tr(language, "Patient conversation")}
         description={tr(language, "Answer one question at a time. You may use voice or text.")}
       />
+      <label className="consent-box">
+        <input
+          type="checkbox"
+          checked={recordingConsent}
+          disabled={busy || recording}
+          onChange={(event) => onRecordingConsentChange(event.target.checked)}
+        />
+        <span>
+          <b>{tr(language, "Consent to use the microphone")}</b>
+          <small>{tr(language, "I agree to use the microphone for this consultation. This consent is separate from sending information to Gemini.")}</small>
+        </span>
+      </label>
       {responses.length > 0 ? (
         <>
           <div className="question-count">
@@ -1003,7 +2019,7 @@ function ConversationPage({
                 {muted ? tr(language, "Unmute") : tr(language, "Mute")}
               </button>
               {!recording ? (
-                <button className="button button-primary" type="button" onClick={() => startRecording("answer")}>
+                <button className="button button-primary" type="button" disabled={!recordingConsent} onClick={() => startRecording("answer")}>
                   {tr(language, current.original_transcription ? "Retry recording" : "Answer by voice")}
                 </button>
               ) : (
@@ -1047,9 +2063,18 @@ function ConversationPage({
               >{tr(language, "Previous")}</button>
               {isLast ? (
                 <>
-                  <button className="button button-secondary" type="button" disabled={busy || intakeComplete} onClick={requestNextQuestion}>
-                    {tr(language, "Ask an adaptive follow-up")}
-                  </button>
+                  <div className="adaptive-question-consent">
+                    <label className="consent-box">
+                      <input type="checkbox" checked={adaptiveQuestionConsent} onChange={(event) => setAdaptiveQuestionConsent(event.target.checked)} />
+                      <span>
+                        <b>{tr(language, "Consent before sending consultation details to Gemini")}</b>
+                        <small>{tr(language, "I agree to send the consultation details and previous answers to Gemini to prepare a follow-up question.")}</small>
+                      </span>
+                    </label>
+                    <button className="button button-secondary" type="button" disabled={busy || intakeComplete || !adaptiveQuestionConsent} onClick={requestNextQuestion}>
+                      {tr(language, "Ask an adaptive follow-up")}
+                    </button>
+                  </div>
                   <button className="button button-primary" disabled={busy} onClick={onContinue}>
                     {busy ? tr(language, "Saving…") : tr(language, "Continue to documents")}
                   </button>
@@ -1088,7 +2113,7 @@ function ConversationPage({
           </label>
           <div className="voice-controls">
             {!recording ? (
-              <button className="button button-secondary" type="button" onClick={() => startRecording("patient-question")}>
+            <button className="button button-secondary" type="button" disabled={!recordingConsent} onClick={() => startRecording("patient-question")}>
                 {tr(language, patientQuestionText ? "Retry recording" : "Ask using microphone")}
               </button>
             ) : (

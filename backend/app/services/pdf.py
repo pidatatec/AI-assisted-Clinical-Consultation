@@ -119,6 +119,13 @@ def build_pdf(
     is_edited: bool,
     language: str = "en",
     approved: bool = False,
+    doctor_name: str | None = None,
+    doctor_specialty: str = "",
+    doctor_clinic: str = "",
+    consultation_transcript: str = "",
+    doctor_recommendations: dict[str, str] | None = None,
+    approved_by: str | None = None,
+    approved_at: str | None = None,
 ) -> None:
     styles = getSampleStyleSheet()
     font_regular = "Helvetica"
@@ -175,6 +182,22 @@ def build_pdf(
             "physician_name": "Physician name", "signature": "Signature",
             "date": "Date", "consultation_id": "Consultation ID",
             "remarks": "Doctor's Remarks",
+            "doctor_info": "Doctor Information",
+            "specialty": "Specialty",
+            "clinic": "Clinic",
+            "transcript": "Doctor-Reviewed Consultation Transcript",
+            "patient_reported": "Patient-Reported Information",
+            "doctor_observations": "Doctor Observations",
+            "ai_suggestions": "AI-Generated Suggestions for Doctor Review — Not Diagnoses",
+            "assessment": "Doctor-Approved Assessment",
+            "precautions": "Doctor's Precautions",
+            "lifestyle": "Lifestyle Recommendations",
+            "dietary": "Dietary Instructions",
+            "follow_up": "Follow-Up Instructions",
+            "additional": "Additional Doctor Observations",
+            "approval_info": "Approval Information",
+            "approved_by": "Approved by",
+            "approved_at": "Approval timestamp",
         },
         "te": {
             "title": "వైద్య సారాంశం", "draft": "ముసాయిదా",
@@ -218,6 +241,22 @@ def build_pdf(
             "physician_name": "వైద్యుడి పేరు", "signature": "సంతకం",
             "date": "తేదీ", "consultation_id": "సంప్రదింపు గుర్తింపు సంఖ్య",
             "remarks": "వైద్యుడి వ్యాఖ్యలు",
+            "doctor_info": "వైద్యుడి సమాచారం",
+            "specialty": "వైద్య ప్రత్యేకత",
+            "clinic": "క్లినిక్",
+            "transcript": "వైద్యుడు సమీక్షించిన సంప్రదింపు లిప్యంతరీకరణ",
+            "patient_reported": "రోగి తెలిపిన సమాచారం",
+            "doctor_observations": "వైద్యుడి పరిశీలనలు",
+            "ai_suggestions": "వైద్యుడి సమీక్ష కోసం AI సూచనలు — నిర్ధారణలు కావు",
+            "assessment": "వైద్యుడు ఆమోదించిన అంచనా",
+            "precautions": "వైద్యుడి జాగ్రత్తలు",
+            "lifestyle": "జీవనశైలి సూచనలు",
+            "dietary": "ఆహార సూచనలు",
+            "follow_up": "తదుపరి సంప్రదింపు సూచనలు",
+            "additional": "వైద్యుడి అదనపు పరిశీలనలు",
+            "approval_info": "ఆమోద సమాచారం",
+            "approved_by": "ఆమోదించినవారు",
+            "approved_at": "ఆమోద సమయం",
         },
     }[language if language == "te" else "en"]
     shaping = language == "te"
@@ -299,8 +338,38 @@ def build_pdf(
             _paragraph_style(body, TA_CENTER),
         ),
         Spacer(1, 3 * mm),
-        _paragraph(labels["patient"], heading),
     ]
+    if doctor_name:
+        story.append(_paragraph(labels["doctor_info"], heading))
+        doctor_rows = [
+            [labels["physician_name"], doctor_name],
+            [labels["specialty"], doctor_specialty or labels["not_provided"]],
+            [labels["clinic"], doctor_clinic or labels["not_provided"]],
+        ]
+        doctor_table = Table(
+            [
+                [_paragraph(label, body), _paragraph(value, body)]
+                for label, value in doctor_rows
+            ],
+            colWidths=[38 * mm, 137 * mm],
+            hAlign="LEFT",
+        )
+        doctor_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (0, -1), PALE_BLUE),
+                    ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D7E1E8")),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#D7E1E8")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.extend([doctor_table, Spacer(1, 3 * mm)])
+    story.append(_paragraph(labels["patient"], heading))
 
     demographics = [
         [_formatted_paragraph(f"<b>{labels['name']}</b>", labels["name"], body), _paragraph(patient.name, body)],
@@ -337,6 +406,44 @@ def build_pdf(
         )
     )
     story.extend([identity, Spacer(1, 3 * mm)])
+
+    if summary.patient_reported_information:
+        _section(
+            story,
+            labels["patient_reported"],
+            summary.patient_reported_information,
+            heading,
+            body,
+            labels["not_provided"],
+        )
+    if summary.doctor_observations:
+        _section(
+            story,
+            labels["doctor_observations"],
+            summary.doctor_observations,
+            heading,
+            body,
+            labels["not_provided"],
+        )
+    if summary.ai_generated_suggestions:
+        _section(
+            story,
+            labels["ai_suggestions"],
+            summary.ai_generated_suggestions,
+            heading,
+            body,
+            labels["not_provided"],
+        )
+
+    if consultation_transcript:
+        _section(
+            story,
+            labels["transcript"],
+            [consultation_transcript],
+            heading,
+            body,
+            labels["not_provided"],
+        )
 
     _section(
         story, labels["complaints"], summary.chief_complaints, heading, body,
@@ -500,6 +607,37 @@ def build_pdf(
         body,
         labels["not_provided"],
     )
+    if doctor_recommendations is not None:
+        for field_name, label in (
+            ("doctor_assessment", "assessment"),
+            ("precautions", "precautions"),
+            ("lifestyle_recommendations", "lifestyle"),
+            ("dietary_instructions", "dietary"),
+            ("follow_up_instructions", "follow_up"),
+            ("additional_observations", "additional"),
+        ):
+            _section(
+                story,
+                labels[label],
+                [doctor_recommendations.get(field_name, "")]
+                if doctor_recommendations.get(field_name)
+                else [],
+                heading,
+                body,
+                labels["not_provided"],
+            )
+    if approved_by or approved_at:
+        _section(
+            story,
+            labels["approval_info"],
+            [
+                f"{labels['approved_by']}: {approved_by or labels['not_provided']}",
+                f"{labels['approved_at']}: {approved_at or labels['not_provided']}",
+            ],
+            heading,
+            body,
+            labels["not_provided"],
+        )
     _section(
         story,
         labels["missing"],
@@ -540,7 +678,7 @@ def build_pdf(
         topMargin=17 * mm,
         bottomMargin=21 * mm,
         title=labels["title"],
-        author="Patient Interaction System",
+        author=doctor_name or "Patient Interaction System",
     )
     page_callback = lambda canvas, doc: _page_number(
         canvas, doc, labels, font_regular, shaping

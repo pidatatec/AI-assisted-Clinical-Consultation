@@ -1,14 +1,15 @@
-# CareNote: Patient Interaction and Clinical Summary
+# CareNote: Doctor-Oriented Clinical Consultation Assistant
 
-CareNote is a local prototype for collecting patient-reported information and
-medical documents, preparing a Gemini-generated clinical summary, and creating a
-PDF draft for physician review. It is not a diagnostic service or a production
+CareNote is a local, single-doctor prototype for recording consultations,
+reviewing transcripts, preparing a Gemini-generated clinical summary, and
+producing a doctor-approved consultation report. The doctor remains responsible
+for clinical decisions. CareNote is not a diagnostic service or a production
 healthcare system.
 
 ## Requirements
 
 - Python 3.10 or later
-- Node.js 18 or later (Node 20 LTS recommended) and npm
+- Node.js 20 or later and npm
 - A Google Gemini API key with access to the configured model
 
 ## Configure Gemini
@@ -58,19 +59,43 @@ Open the Vite URL shown in the terminal (normally `http://127.0.0.1:5173`).
 The backend API and interactive OpenAPI page are available at
 `http://127.0.0.1:8000` and `http://127.0.0.1:8000/docs`.
 
-## Workflow
+## Doctor consultation workflow
 
-1. Start a session and enter patient details and any available medical history.
-2. Record patient answers to the standard and operator-added questions.
-3. Upload relevant PDF, DOCX, TXT, JPG, JPEG, or PNG files (maximum 15 MB each,
-   10 files and 40 MB per session).
-4. Patients may ask the AI a separate question after consenting to send that
-   question to Google Gemini. Review the intake and explicitly consent again
-   before the clinical summary and uploaded documents are sent for processing.
-5. Review patient statements, extracted laboratory findings, and AI observations
-   as separate sections. Correct extracted values if needed, edit the draft and
-   doctor remarks, then explicitly approve it as the reviewing physician.
-6. Generate, preview, and download the approved PDF. Delete the session when finished.
+1. Use the doctor dashboard to register a patient or select an existing record;
+   previous linked consultations are listed in the patient history.
+2. Start a consultation. Obtain explicit recording consent before enabling the
+   microphone. Recording consent is separate from consent to send patient data
+   to Gemini. Audio is recorded locally in ordered chunks; microphone errors and
+   unsupported browsers leave text entry available.
+3. Review the transcript. The raw transcript is retained separately from the
+   rule-processed transcript and the doctor-edited version. Speaker labels are
+   optional and are not inferred. Browser speech recognition is not wired into
+   the live consultation flow; transcript text can be entered or pasted.
+4. Explicitly obtain consent before generating an AI summary. The corrected
+   transcript and relevant patient information are sent to Gemini only for that
+   request. The summary distinguishes patient-reported information, doctor
+   observations, and AI-generated suggestions; unavailable information is not
+   inferred.
+5. Enter or confirm the assessment, precautions, lifestyle and dietary
+   recommendations, follow-up, and additional observations as the doctor.
+   Review the summary and explicitly approve it before finalizing.
+6. Generate the approval-gated PDF report. It includes doctor and patient
+   information, the reviewed transcript, the AI draft, doctor-approved content,
+   recommendations, and approval details.
+
+The original patient-intake workflow remains available for compatibility,
+including document upload and review. It continues to require separate consent
+for Gemini questions and summary/document processing.
+
+## Transcription architecture
+
+`TRANSCRIPTION_PROVIDER` accepts `browser`, `shruti`, or `whisper`. The browser
+adapter accepts already-recognized text; it does not transcribe stored audio.
+Shruti and Whisper are interface-only placeholders and raise a clear
+not-integrated error. Neither model is downloaded or loaded at startup.
+Transcription output supports chunk metadata, Telugu-English language tags,
+timestamps, and optional speaker labels. Rule-based transcript punctuation is
+provider-independent and preserves the raw transcript.
 
 CareNote also supports English/Telugu session selection, language-matched browser
 speech synthesis and recognition, adaptive Gemini follow-up questions, patient
@@ -88,6 +113,18 @@ the corresponding local session directory while the session is active.
 
 ## API endpoints
 
+- `GET /api/doctors/me`
+- `POST|GET /api/patients`
+- `GET /api/patients/{patient_id}`
+- `POST|GET /api/consultations`
+- `GET /api/consultations/{consultation_id}`
+- `POST /api/patient/{session_id}/recording-consent`
+- `PUT /api/consultations/{consultation_id}/recording`
+- `POST /api/consultations/{consultation_id}/audio-chunks`
+- `POST|GET|PUT /api/consultations/{consultation_id}/transcript`
+- `PUT /api/consultations/{consultation_id}/recommendations`
+- `POST /api/consultations/{consultation_id}/approval`
+- `POST /api/transcripts/process`
 - `POST /api/patient/session`
 - `POST|GET /api/patient/{session_id}/information`
 - `POST /api/patient/{session_id}/responses`
@@ -111,8 +148,9 @@ the corresponding local session directory while the session is active.
 - The temporary intake TXT file is deleted after summary processing. Uploaded
   files and generated PDFs remain in the session directory until the session is
   deleted or expires.
-- Sessions older than `SESSION_TTL_HOURS` (24 by default) are removed when the
-  backend starts. Use **Delete session data** for immediate cleanup.
+- Unlinked legacy sessions older than `SESSION_TTL_HOURS` (24 by default) are
+  removed when the backend starts. Patient-linked consultations are retained
+  until explicitly deleted. Use the relevant delete action for cleanup.
 - The backend does not log patient answers or document content. Patient AI
   questions and clinical-summary/document processing each require their own
   explicit consent.
@@ -126,7 +164,8 @@ the corresponding local session directory while the session is active.
   substitute for authentication, access control, encryption-at-rest, audit
   controls, regulatory review, or deployment hardening. Do not use this prototype
   with real patient information unless the environment and external AI processing
-  have been appropriately approved.
+  have been appropriately approved. Doctor IDs scope records in application
+  logic but do not authenticate API callers.
 
 ## Tests
 
@@ -134,6 +173,14 @@ From the repository root:
 
 ```powershell
 python -m unittest discover -s backend\tests -v
+```
+
+For frontend interaction tests and a production build:
+
+```powershell
+cd frontend
+npm test
+npm run build
 ```
 
 The workflow tests mock the Gemini service and do not send test information to
