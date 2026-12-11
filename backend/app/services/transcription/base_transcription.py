@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 class TranscriptionProviderUnavailableError(RuntimeError):
@@ -35,6 +36,13 @@ class BaseTranscriptionService(ABC):
     ) -> TranscriptionResult:
         raise TranscriptionProviderUnavailableError(
             "The selected provider does not accept browser recognition results."
+        )
+
+    async def transcribe_files(
+        self, audio_files: list[Path], language: str = "te-en"
+    ) -> TranscriptionResult:
+        raise TranscriptionProviderUnavailableError(
+            f"{self.provider_name.capitalize()} does not transcribe saved audio files."
         )
 
     @abstractmethod

@@ -2,6 +2,7 @@ from .base_transcription import (
     BaseTranscriptionService,
     TranscriptionResult,
 )
+from pathlib import Path
 from ...config import TRANSCRIPTION_PROVIDER
 
 
@@ -45,6 +46,11 @@ class TranscriptionManager:
             language=language,
             start_seconds=start_seconds,
         )
+
+    async def transcribe_files(
+        self, audio_files: list[Path], language: str = "te-en"
+    ) -> TranscriptionResult:
+        return await self._get_service().transcribe_files(audio_files, language)
 
     def accept_browser_result(
         self,

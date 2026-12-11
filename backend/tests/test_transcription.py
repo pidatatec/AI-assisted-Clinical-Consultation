@@ -1,5 +1,10 @@
 import asyncio
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -9,6 +14,8 @@ from backend.app.services.transcription import (
     TranscriptionManager,
     TranscriptionProviderUnavailableError,
 )
+from backend.app.services.transcription import shruti_service
+from backend.app.services.transcription.base_transcription import TranscriptionResult
 
 
 class TranscriptionProviderTests(unittest.TestCase):
@@ -28,7 +35,7 @@ class TranscriptionProviderTests(unittest.TestCase):
         self.assertIsNone(result.segments[0].speaker)
 
     def test_providers_are_lazy_and_unintegrated_models_fail_clearly(self):
-        for provider in ("shruti", "whisper"):
+        for provider in ("whisper",):
             manager = TranscriptionManager(provider)
             self.assertIsNone(manager._service)
             with self.assertRaisesRegex(
@@ -43,6 +50,127 @@ class TranscriptionProviderTests(unittest.TestCase):
                     )
                 )
 
+
+class ShrutiServiceTests(unittest.TestCase):
+    def tearDown(self):
+        shruti_service._load_model.cache_clear()
+
+    def test_model_load_is_lazy_and_cached_by_model_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model_path = Path(directory) / "shruti-telugu.cact"
+            model_path.write_bytes(b"mock-model")
+            factory = Mock(return_value=object())
+            with patch.dict(sys.modules, {"cactus": SimpleNamespace(Whistle=factory)}):
+                self.assertEqual(shruti_service._load_model.cache_info().currsize, 0)
+                first = shruti_service._load_model(str(model_path))
+                second = shruti_service._load_model(str(model_path))
+            self.assertIs(first, second)
+            factory.assert_called_once_with(str(model_path))
+
+    def test_missing_model_and_runtime_report_actionable_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.cact"
+            with self.assertRaisesRegex(
+                TranscriptionProviderUnavailableError, "model was not found"
+            ):
+                shruti_service._load_model(str(missing))
+
+    def test_audio_conversion_combines_chunks_without_changing_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "chunk_00000.webm"
+            second = root / "chunk_00001.webm"
+            first.write_bytes(b"webm-part-one")
+            second.write_bytes(b"webm-part-two")
+
+            def fake_ffmpeg(args, **kwargs):
+                Path(args[-1]).write_bytes(b"wav-audio")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with patch.object(shruti_service.subprocess, "run", side_effect=fake_ffmpeg) as run:
+                wav = shruti_service._convert_to_wav([first, second], root / "work")
+
+            self.assertEqual(wav.read_bytes(), b"wav-audio")
+            self.assertEqual(first.read_bytes(), b"webm-part-one")
+            self.assertEqual(second.read_bytes(), b"webm-part-two")
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("-ac") + 1], "1")
+            self.assertEqual(command[command.index("-ar") + 1], "16000")
+            self.assertEqual(
+                (root / "work" / "consultation-source.audio").read_bytes(),
+                b"webm-part-onewebm-part-two",
+            )
+
+    def test_transcription_uses_cached_model_and_returns_text_without_segments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model_path = root / "shruti-telugu.cact"
+            model_path.write_bytes(b"mock-model")
+            audio = root / "recording.wav"
+            audio.write_bytes(b"original-audio")
+            model = SimpleNamespace(
+                transcribe=Mock(
+                    return_value={"text": "నాకు fever ఉంది", "language": "te"}
+                )
+            )
+
+            def fake_ffmpeg(args, **kwargs):
+                Path(args[-1]).write_bytes(b"normalized-wav")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            service = shruti_service.ShrutiTranscriptionService(model_path)
+            with patch.object(shruti_service, "_load_model", return_value=model) as load:
+                with patch.object(shruti_service.subprocess, "run", side_effect=fake_ffmpeg):
+                    result = asyncio.run(service.transcribe_files([audio]))
+
+            self.assertEqual(result.text, "నాకు fever ఉంది")
+            self.assertEqual(result.language, "te")
+            self.assertEqual(result.segments, [])
+            self.assertEqual(result.metadata["audio_sample_rate"], "16000")
+            self.assertEqual(audio.read_bytes(), b"original-audio")
+            load.assert_called_once_with(str(model_path.resolve()))
+            model.transcribe.assert_called_once()
+
+    def test_inference_runs_through_to_thread_and_surfaces_conversion_errors(self):
+        service = shruti_service.ShrutiTranscriptionService("/missing/model.cact")
+        expected = TranscriptionResult("shruti", "te", "text")
+        with patch.object(asyncio, "to_thread", new=AsyncMock(return_value=expected)) as worker:
+            result = asyncio.run(service.transcribe_files([Path("audio.webm")]))
+        self.assertIs(result, expected)
+        worker.assert_awaited_once()
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "broken.webm"
+            source.write_bytes(b"bad")
+            with patch.object(
+                shruti_service.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=1, stderr="invalid data"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "could not be decoded"):
+                    shruti_service._convert_to_wav([source], Path(directory) / "work")
+
+    def test_model_inference_failure_is_returned_as_a_clear_retry_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root / "recording.webm"
+            audio.write_bytes(b"audio")
+            wav = root / "prepared.wav"
+            wav.write_bytes(b"normalized")
+            model = SimpleNamespace(
+                transcribe=Mock(side_effect=RuntimeError("native engine failed"))
+            )
+            service = shruti_service.ShrutiTranscriptionService(root / "model.cact")
+            with patch.object(
+                shruti_service, "_convert_to_wav", return_value=wav
+            ):
+                with patch.object(shruti_service, "_cached_model", return_value=model):
+                    with self.assertRaisesRegex(RuntimeError, "Retry"):
+                        service._transcribe_files_sync([audio], "te-en")
+
+
+
+class TranscriptionManagerTests(unittest.TestCase):
     def test_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Unsupported transcription provider"):
             TranscriptionManager("unknown")

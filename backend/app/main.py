@@ -682,6 +682,11 @@ def generate_clinical_summary(
                 status_code=409,
                 detail="Save a reviewed consultation transcript before generating the summary.",
             )
+        if data.get("patient_id") and not (transcript or {}).get("reviewed_at"):
+            raise HTTPException(
+                status_code=409,
+                detail="Review and save the consultation transcript before generating the summary.",
+            )
         data["consent_at"] = utc_now().isoformat()
         save_session(session_id, data)
         information = PatientInformation.model_validate(data["information"])

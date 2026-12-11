@@ -18,6 +18,12 @@ from ..services.consultation_service import (
     get_doctor_consultation_record,
     list_doctor_consultations,
 )
+from ..services.transcription import TranscriptionManager
+from ..services.transcription.text_processing import process_transcript
+from ..services.transcription.base_transcription import (
+    TranscriptionProviderUnavailableError,
+)
+from ..models.transcript import TranscriptRecord
 from ..config import DOCTOR_ID, MAX_AUDIO_CHUNK_BYTES, MAX_CONSULTATION_AUDIO_BYTES
 from ..services.patient_service import get_doctor_patient
 from ..storage import (
@@ -28,6 +34,7 @@ from ..storage import (
 from ..storage import locked_session, save_session, utc_now
 
 router = APIRouter(prefix="/api/consultations", tags=["consultations"])
+_SHRUTI_MANAGER = TranscriptionManager("shruti")
 _AUDIO_TYPES = {
     "audio/webm": ".webm",
     "audio/ogg": ".ogg",
@@ -187,6 +194,120 @@ async def upload_audio_chunk(
         finally:
             await chunk.close()
     return {"chunk_index": chunk_index, "byte_count": size}
+
+
+@router.post(
+    "/{consultation_id}/transcript/transcribe",
+    response_model=TranscriptRecord,
+)
+async def transcribe_consultation(consultation_id: str) -> TranscriptRecord:
+    with locked_session(consultation_id):
+        try:
+            data = get_doctor_consultation(consultation_id)
+            directory = session_path(consultation_id)
+        except SessionNotFoundError as error:
+            raise HTTPException(
+                status_code=404, detail="Consultation not found."
+            ) from error
+        if not data.get("patient_id"):
+            raise HTTPException(
+                status_code=409,
+                detail="Transcription requires a patient-linked consultation.",
+            )
+        if not data.get("recording_consent_at"):
+            raise HTTPException(
+                status_code=400,
+                detail="Patient recording consent is required before transcription.",
+            )
+        if (data.get("recording") or {}).get("status") != "stopped":
+            raise HTTPException(
+                status_code=409,
+                detail="Stop the consultation recording before transcription.",
+            )
+        chunks = sorted(data.get("audio_chunks", []), key=lambda item: item["index"])
+        chunk_snapshot = [
+            (item["index"], item["filename"]) for item in chunks
+        ]
+        audio_directory = directory / "audio"
+        audio_files = []
+        for item in chunks:
+            audio_path = (audio_directory / item["filename"]).resolve()
+            if audio_path.parent != audio_directory.resolve() or not audio_path.is_file():
+                raise HTTPException(
+                    status_code=409,
+                    detail="A saved consultation audio chunk is missing.",
+                )
+            audio_files.append(audio_path)
+        if not audio_files:
+            raise HTTPException(
+                status_code=409,
+                detail="No recorded audio is available to transcribe.",
+            )
+
+    try:
+        transcription = await _SHRUTI_MANAGER.transcribe_files(audio_files, "te-en")
+    except TranscriptionProviderUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except (RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    processed = process_transcript(transcription.text)
+    with locked_session(consultation_id):
+        try:
+            data = get_doctor_consultation(consultation_id)
+        except SessionNotFoundError as error:
+            raise HTTPException(
+                status_code=404, detail="Consultation not found."
+            ) from error
+        if not data.get("recording_consent_at"):
+            raise HTTPException(
+                status_code=400,
+                detail="Patient recording consent is required before transcription.",
+            )
+        current_chunks = sorted(
+            data.get("audio_chunks", []), key=lambda item: item["index"]
+        )
+        if (
+            (data.get("recording") or {}).get("status") != "stopped"
+            or [(item["index"], item["filename"]) for item in current_chunks]
+            != chunk_snapshot
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The recording changed during transcription. Retry with the stopped recording.",
+            )
+        now = utc_now().isoformat()
+        transcript = {
+            "raw_transcript": transcription.text,
+            "processed_transcript": processed.processed_transcript,
+            "edited_transcript": processed.processed_transcript,
+            "segments": [],
+            "reviewed_at": None,
+            "processing_metadata": processed.processing_metadata,
+            "transcription_metadata": {
+                **transcription.metadata,
+                "provider": transcription.provider,
+                "language": transcription.language,
+            },
+            "updated_at": now,
+        }
+        data["transcript"] = transcript
+        data["transcript_processing_metadata"] = processed.processing_metadata
+        data["transcript_boundaries"] = processed.sentence_boundaries
+        data["transcript_questions"] = processed.detected_questions
+        # A retry produces a new draft; any summary and approval based on the
+        # previous transcript are no longer valid.
+        data["summary"] = None
+        data["original_ai_summary"] = None
+        data["summary_generated_at"] = None
+        data["summary_edited"] = False
+        data["summary_approved"] = False
+        data["summary_approved_by"] = None
+        data["summary_approved_at"] = None
+        data["doctor_recommendations"] = None
+        data["pdf_filename"] = None
+        save_session(consultation_id, data)
+        return TranscriptRecord(consultation_id=consultation_id, **transcript)
 
 
 @router.put(

@@ -89,13 +89,19 @@ for Gemini questions and summary/document processing.
 
 ## Transcription architecture
 
-`TRANSCRIPTION_PROVIDER` accepts `browser`, `shruti`, or `whisper`. The browser
-adapter accepts already-recognized text; it does not transcribe stored audio.
-Shruti and Whisper are interface-only placeholders and raise a clear
-not-integrated error. Neither model is downloaded or loaded at startup.
-Transcription output supports chunk metadata, Telugu-English language tags,
-timestamps, and optional speaker labels. Rule-based transcript punctuation is
-provider-independent and preserves the raw transcript.
+`TRANSCRIPTION_PROVIDER` accepts `browser`, `shruti`, or `whisper`. Browser
+speech recognition remains in the patient-intake conversation. The doctor
+consultation can transcribe its saved recording with local Shruti Telugu after
+recording consent. Install the `cactus-compute` dependency, put
+`shruti-telugu.cact` at `backend/models/shruti/shruti-telugu.cact`, and install
+FFmpeg on the backend host. Set `SHRUTI_MODEL_PATH` to override the model path.
+The model loads lazily and is reused. Audio chunks stay unchanged; FFmpeg creates
+a temporary mono 16 kHz WAV for inference. Shruti returns text without speaker
+labels or timestamps. The doctor reviews the raw transcript, the existing rule
+processor prepares a separate punctuated version, and doctor edits are saved
+separately. The Gemini summary endpoint requires this review and still requires
+its separate explicit AI-processing consent. Whisper remains an interface-only
+placeholder.
 
 CareNote also supports English/Telugu session selection, language-matched browser
 speech synthesis and recognition, adaptive Gemini follow-up questions, patient
@@ -122,6 +128,7 @@ the corresponding local session directory while the session is active.
 - `PUT /api/consultations/{consultation_id}/recording`
 - `POST /api/consultations/{consultation_id}/audio-chunks`
 - `POST|GET|PUT /api/consultations/{consultation_id}/transcript`
+- `POST /api/consultations/{consultation_id}/transcript/transcribe`
 - `PUT /api/consultations/{consultation_id}/recommendations`
 - `POST /api/consultations/{consultation_id}/approval`
 - `POST /api/transcripts/process`

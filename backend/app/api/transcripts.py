@@ -60,6 +60,9 @@ def create_transcript(
             "segments": [
                 segment.model_dump(mode="json") for segment in request.segments
             ],
+            "reviewed_at": None,
+            "processing_metadata": processed.processing_metadata,
+            "transcription_metadata": {},
             "updated_at": utc_now().isoformat(),
         }
         data["transcript"] = transcript
@@ -83,7 +86,17 @@ def edit_transcript(
         if transcript is None:
             raise HTTPException(status_code=404, detail="Transcript not found.")
         transcript["edited_transcript"] = request.edited_transcript
+        transcript["reviewed_at"] = utc_now().isoformat()
         transcript["updated_at"] = utc_now().isoformat()
         data["transcript"] = transcript
+        data["summary"] = None
+        data["original_ai_summary"] = None
+        data["summary_generated_at"] = None
+        data["summary_edited"] = False
+        data["summary_approved"] = False
+        data["summary_approved_by"] = None
+        data["summary_approved_at"] = None
+        data["doctor_recommendations"] = None
+        data["pdf_filename"] = None
         save_session(consultation_id, data)
         return _record(consultation_id, transcript)

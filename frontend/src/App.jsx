@@ -178,6 +178,9 @@ function tr(language, english) {
 
 function localizedError(error, language) {
   if (language !== "te") return error?.message || "Request failed.";
+  if (/shruti|ffmpeg|transcription|recording|audio|model/i.test(error?.message || "")) {
+    return error.message;
+  }
   if (error?.status === 503) return tr(language, "AI service is unavailable. Your saved information is unchanged; retry later.");
   if (error?.status === 502) return tr(language, "AI could not complete this request. Please retry.");
   if (error?.status === 404) return tr(language, "Saved session was not found.");
@@ -337,6 +340,23 @@ export default function App() {
       setPage("transcript");
     } catch (requestError) {
       setError(localizedError(requestError, language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function transcribeConsultation() {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.transcribeConsultation(sessionId);
+      setTranscriptRecord(saved);
+      setPage("transcript");
+      setNotice("Shruti transcription is ready for doctor review.");
+      return true;
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -845,6 +865,7 @@ export default function App() {
             onRecordingMetadata={setRecordingMetadata}
             busy={busy}
             language={language}
+            onTranscribe={transcribeConsultation}
             onBack={() => setPage("patient-details")}
             onContinue={saveTranscriptAndContinue}
           />
@@ -1186,6 +1207,7 @@ function LiveConsultationPage({
   recordingMetadata,
   onRecordingMetadata,
   busy,
+  onTranscribe,
   onBack,
   onContinue,
 }) {
@@ -1370,7 +1392,7 @@ function LiveConsultationPage({
 
   return (
     <section className="content-card live-consultation">
-      <PageHeading eyebrow="LIVE CONSULTATION" title={`Consultation with ${patient.name}`} description="Record the natural conversation only after consent. Audio is stored locally in ordered chunks; speech recognition is not required." />
+      <PageHeading eyebrow="LIVE CONSULTATION" title={`Consultation with ${patient.name}`} description="Record the natural conversation only after consent. After recording stops, Shruti can transcribe the saved audio locally for doctor review." />
       <div className="consultation-meta">
         <span><b>Consultation ID</b><code>{sessionId}</code></span>
         <span><b>Started</b>{new Date(recordingMetadata?.updated_at || Date.now()).toLocaleString()}</span>
@@ -1405,9 +1427,26 @@ function LiveConsultationPage({
         </>}
         {status === "stopped" && <button className="button button-secondary" type="button" disabled={!recordingConsent || busy || finalizing} onClick={startRecording}>Start a new recording</button>}
       </div>
+      {status === "stopped" && (
+        <div className="transcription-action">
+          <button
+            className="button button-primary"
+            type="button"
+            disabled={!recordingConsent || busy || finalizing || !recordingMetadata?.audio_chunk_count}
+            onClick={onTranscribe}
+          >
+            {busy ? "Transcribing with Shruti…" : "Transcribe / retry with Shruti"}
+          </button>
+          <small role="status">
+            {busy
+              ? "Preparing the saved audio and running the local Telugu model. This may take a little while."
+              : "The saved recording is transcribed locally. Review and correct the result before generating a clinical summary."}
+          </small>
+        </div>
+      )}
       <label className="field transcript-draft">
         <span>Consultation transcript or notes</span>
-        <small>Browser speech recognition is not automatic here. Enter or paste the transcript; raw content is retained separately from punctuation and doctor edits.</small>
+        <small>Transcribe the saved recording with Shruti, or enter/paste a transcript manually. Raw content is retained separately from punctuation and doctor edits.</small>
         <textarea rows="10" maxLength="100000" value={transcriptDraft} onChange={(event) => setTranscriptDraft(event.target.value)} placeholder="Enter the conversation transcript or consultation notes…" />
       </label>
       <div className="form-actions">
@@ -1426,10 +1465,8 @@ function TranscriptReviewPage({ record, busy, onBack, onSave, onContinue }) {
   const hasChanges = editedTranscript !== record.edited_transcript;
 
   async function saveAndContinue() {
-    if (hasChanges) {
-      const saved = await onSave(editedTranscript);
-      if (!saved) return;
-    }
+    const saved = await onSave(editedTranscript);
+    if (!saved) return;
     onContinue();
   }
 

@@ -219,6 +219,8 @@ h1, h2, p { margin-top: 0; }
 .recording-paused .recording-indicator { background: #d2a23b; }
 .recording-duration { color: var(--navy); font: 700 18px ui-monospace, Consolas, monospace; }
 .recording-controls { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 24px; }
+.transcription-action { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: -8px 0 24px; padding: 14px; border: 1px solid #dce9e8; border-radius: 10px; background: #f7fbfa; }
+.transcription-action small { flex: 1 1 280px; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .transcript-draft { margin-top: 25px; }
 .transcript-draft > small, .field > small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.5; }
 .transcript-draft textarea { min-height: 190px; }

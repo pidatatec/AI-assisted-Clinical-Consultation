@@ -4,18 +4,20 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pymupdf as fitz
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from backend.app import main, storage
+from backend.app.api import consultations as consultation_api
 from backend.app.schemas import ClinicalSummary, PatientInformation
 from backend.app.services.documents import extract_document_text, validate_document
 from backend.app.services import gemini as gemini_service
 from backend.app.services.punctuation_service import format_text
 from backend.app.services.pdf import build_pdf
+from backend.app.services.transcription.base_transcription import TranscriptionResult
 
 
 class TeluguPdfTests(unittest.TestCase):
@@ -784,6 +786,85 @@ class PatientWorkflowAPITests(unittest.TestCase):
             ["chunk_00000.webm", "chunk_00001.webm"],
         )
 
+    def test_saved_audio_transcription_requires_consent_and_supports_retry(self):
+        patient = self.client.post(
+            "/api/patients", json={"name": "Shruti Patient"}
+        )
+        consultation = self.client.post(
+            "/api/consultations",
+            json={"patient_id": patient.json()["patient_id"]},
+        )
+        consultation_id = consultation.json()["consultation_id"]
+        transcribe_url = (
+            f"/api/consultations/{consultation_id}/transcript/transcribe"
+        )
+
+        no_recording_consent = self.client.post(transcribe_url)
+        self.assertEqual(no_recording_consent.status_code, 400)
+
+        self.client.post(
+            f"/api/patient/{consultation_id}/recording-consent",
+            json={"consent": True},
+        )
+        no_audio = self.client.post(transcribe_url)
+        self.assertEqual(no_audio.status_code, 409)
+
+        audio_url = f"/api/consultations/{consultation_id}/audio-chunks"
+        audio = b"original-webm-audio"
+        uploaded = self.client.post(
+            audio_url,
+            data={"chunk_index": "0", "duration_seconds": "5"},
+            files={"chunk": ("recording.webm", audio, "audio/webm")},
+        )
+        self.assertEqual(uploaded.status_code, 201)
+        stopped = self.client.put(
+            f"/api/consultations/{consultation_id}/recording",
+            json={
+                "status": "stopped",
+                "duration_seconds": 5,
+                "mime_type": "audio/webm",
+                "byte_count": len(audio),
+            },
+        )
+        self.assertEqual(stopped.status_code, 200)
+
+        fake_transcriber = AsyncMock(
+            side_effect=[
+                TranscriptionResult("shruti", "te", "నాకు fever ఉంది"),
+                TranscriptionResult("shruti", "te", "నాకు cough ఉంది"),
+            ]
+        )
+        with patch.object(
+            consultation_api._SHRUTI_MANAGER,
+            "transcribe_files",
+            new=fake_transcriber,
+        ):
+            first = self.client.post(transcribe_url)
+            retry = self.client.post(transcribe_url)
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["raw_transcript"], "నాకు fever ఉంది")
+        self.assertEqual(first.json()["processed_transcript"], "నాకు fever ఉంది.")
+        self.assertEqual(first.json()["edited_transcript"], "నాకు fever ఉంది.")
+        self.assertIsNone(first.json()["reviewed_at"])
+        self.assertEqual(first.json()["segments"], [])
+        self.assertEqual(
+            first.json()["transcription_metadata"]["provider"], "shruti"
+        )
+        self.assertIn("rules_applied", first.json()["processing_metadata"])
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["raw_transcript"], "నాకు cough ఉంది")
+        fake_transcriber.assert_has_awaits(
+            [
+                unittest.mock.call([self.sessions_root / consultation_id / "audio" / "chunk_00000.webm"], "te-en"),
+                unittest.mock.call([self.sessions_root / consultation_id / "audio" / "chunk_00000.webm"], "te-en"),
+            ]
+        )
+        self.assertEqual(
+            (self.sessions_root / consultation_id / "audio" / "chunk_00000.webm").read_bytes(),
+            audio,
+        )
+
     def test_transcript_keeps_raw_processed_and_doctor_edit_separate(self):
         patient = self.client.post("/api/patients", json={"name": "Transcript Patient"})
         consultation = self.client.post(
@@ -832,6 +913,12 @@ class PatientWorkflowAPITests(unittest.TestCase):
             f"/api/consultations/{consultation_id}/transcript",
             json={"raw_transcript": "Patient: I have fever for two days"},
         )
+        unreviewed = self.client.post(
+            f"/api/clinical-summary/{consultation_id}/generate",
+            json={"consent": True},
+        )
+        self.assertEqual(unreviewed.status_code, 409)
+        self.generate_mock.assert_not_called()
         corrected = "Patient: I have fever for three days."
         self.client.put(
             f"/api/consultations/{consultation_id}/transcript",

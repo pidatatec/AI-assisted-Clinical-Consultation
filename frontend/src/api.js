@@ -79,6 +79,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ raw_transcript: rawTranscript }),
     }),
+  transcribeConsultation: (consultationId) =>
+    request(`/api/consultations/${consultationId}/transcript/transcribe`, {
+      method: "POST",
+    }),
   updateTranscript: (consultationId, editedTranscript) =>
     request(`/api/consultations/${consultationId}/transcript`, {
       method: "PUT",

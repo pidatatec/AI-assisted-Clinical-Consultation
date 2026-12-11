@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,3 +35,6 @@ class TranscriptRecord(BaseModel):
     edited_transcript: str
     segments: list[TranscriptSegment] = Field(default_factory=list)
     updated_at: datetime
+    reviewed_at: datetime | None = None
+    processing_metadata: dict[str, Any] = Field(default_factory=dict)
+    transcription_metadata: dict[str, Any] = Field(default_factory=dict)
