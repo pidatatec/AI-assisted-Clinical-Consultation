@@ -49,6 +49,7 @@ from .schemas import (
     SessionInformation,
     UploadedDocument,
 )
+from .models.transcript import TranscriptRecord
 from .services.documents import InvalidDocumentError, validate_document
 from .services.documents import extract_report_preview
 from .services.punctuation_service import format_text
@@ -159,6 +160,17 @@ def _public_document(document: dict[str, Any]) -> UploadedDocument:
 
 
 def _session_response(data: dict[str, Any]) -> SessionInformation:
+    stored_transcript = data.get("transcript")
+    transcript = (
+        TranscriptRecord.model_validate(
+            {
+                **stored_transcript,
+                "consultation_id": data["session_id"],
+            }
+        )
+        if stored_transcript is not None
+        else None
+    )
     return SessionInformation(
         session_id=data["session_id"],
         created_at=data["created_at"],
@@ -177,7 +189,7 @@ def _session_response(data: dict[str, Any]) -> SessionInformation:
             if data.get("recording")
             else None
         ),
-        transcript=data.get("transcript"),
+        transcript=transcript,
         doctor_recommendations=data.get("doctor_recommendations"),
         approval={
             "approved": data.get("summary_approved", False),

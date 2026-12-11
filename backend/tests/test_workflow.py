@@ -865,6 +865,64 @@ class PatientWorkflowAPITests(unittest.TestCase):
             audio,
         )
 
+        reviewed_text = "నాకు cough ఉంది. Doctor reviewed the transcript."
+        reviewed = self.client.put(
+            f"/api/consultations/{consultation_id}/transcript",
+            json={"edited_transcript": reviewed_text},
+        )
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["consultation_id"], consultation_id)
+
+        saved_responses = self.client.post(
+            f"/api/patient/{consultation_id}/responses",
+            json={
+                "responses": [
+                    {
+                        "question": "What is bothering you?",
+                        "answer": "Cough.",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(saved_responses.status_code, 200, saved_responses.text)
+        payload = saved_responses.json()
+        self.assertEqual(payload["responses"][0]["answer"], "Cough.")
+        self.assertTrue(payload["recording_consent_at"])
+        self.assertEqual(
+            payload["transcript"]["consultation_id"], consultation_id
+        )
+        self.assertEqual(payload["transcript"]["raw_transcript"], "నాకు cough ఉంది")
+        self.assertEqual(
+            payload["transcript"]["processed_transcript"], "నాకు cough ఉంది."
+        )
+        self.assertEqual(payload["transcript"]["edited_transcript"], reviewed_text)
+        self.assertIsNotNone(payload["transcript"]["reviewed_at"])
+
+        persisted = storage.load_session(consultation_id)
+        self.assertNotIn("consultation_id", persisted["transcript"])
+        self.assertEqual(persisted["transcript"]["raw_transcript"], "నాకు cough ఉంది")
+        self.assertEqual(
+            persisted["transcript"]["processed_transcript"], "నాకు cough ఉంది."
+        )
+        self.assertEqual(persisted["transcript"]["edited_transcript"], reviewed_text)
+        self.assertEqual(persisted["responses"][0]["answer"], "Cough.")
+        self.assertTrue(persisted["recording_consent_at"])
+
+        retrieved = self.client.get(
+            f"/api/consultations/{consultation_id}/transcript"
+        )
+        self.assertEqual(retrieved.status_code, 200, retrieved.text)
+        self.assertEqual(retrieved.json()["consultation_id"], consultation_id)
+        self.assertEqual(retrieved.json()["edited_transcript"], reviewed_text)
+
+    def test_session_information_without_transcript(self):
+        session_id = self._create_session()
+
+        response = self.client.get(f"/api/patient/{session_id}/information")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(response.json()["transcript"])
+
     def test_transcript_keeps_raw_processed_and_doctor_edit_separate(self):
         patient = self.client.post("/api/patients", json={"name": "Transcript Patient"})
         consultation = self.client.post(
@@ -923,6 +981,25 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.client.put(
             f"/api/consultations/{consultation_id}/transcript",
             json={"edited_transcript": corrected},
+        )
+        saved_responses = self.client.post(
+            f"/api/patient/{consultation_id}/responses",
+            json={
+                "responses": [
+                    {
+                        "question": "What is bothering you?",
+                        "answer": "Fever for three days.",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(saved_responses.status_code, 200, saved_responses.text)
+        self.assertEqual(
+            saved_responses.json()["transcript"]["consultation_id"],
+            consultation_id,
+        )
+        self.assertEqual(
+            saved_responses.json()["transcript"]["edited_transcript"], corrected
         )
         no_ai_consent = self.client.post(
             f"/api/clinical-summary/{consultation_id}/generate",
