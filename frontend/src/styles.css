@@ -37,6 +37,7 @@ a { color: inherit; }
 .brand small { display: block; color: var(--muted); font: 500 11px "Segoe UI", Arial, sans-serif; margin-top: 1px; }
 .brand-mark { width: 37px; height: 37px; display: grid; place-items: center; color: #fff; background: var(--teal); border-radius: 12px; font-size: 19px; }
 .header-note { color: var(--muted); font-size: 12px; }
+.header-home { margin-left: auto; margin-right: 14px; }
 .main-content { width: min(1050px, calc(100% - 36px)); margin: 42px auto 60px; flex: 1; }
 .site-footer { text-align: center; color: #748596; font-size: 11px; line-height: 1.6; padding: 18px 20px 24px; }
 .stepper { display: flex; justify-content: center; gap: clamp(10px, 3.2vw, 44px); padding: 19px 16px; background: rgba(255,255,255,.82); border-bottom: 1px solid #e8eef2; overflow-x: auto; }
@@ -271,6 +272,7 @@ td { color: #52687a; line-height: 1.5; }
   .voice-controls .button { width: 100%; }
   .site-header { height: 66px; }
   .header-note { display: none; }
+  .header-home { margin-right: 0; padding: 8px 12px; }
   .main-content { margin: 23px auto 38px; width: min(100% - 24px, 620px); }
   .hero-card { grid-template-columns: 1fr; }
   .hero-copy { padding: 34px 25px; }

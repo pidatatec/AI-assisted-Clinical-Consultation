@@ -1,8 +1,9 @@
 async function request(path, options = {}) {
   const response = await fetch(path, options);
   const contentType = response.headers.get("content-type") || "";
-  const body = contentType.includes("application/json")
-    ? await response.json()
+  const responseText = await response.text();
+  const body = contentType.includes("application/json") && responseText.trim()
+    ? JSON.parse(responseText)
     : null;
 
   if (!response.ok) {

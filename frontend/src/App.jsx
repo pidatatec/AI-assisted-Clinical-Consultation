@@ -121,7 +121,10 @@ const TELUGU = {
   "PDF generated successfully": "PDF విజయవంతంగా రూపొందించబడింది", "Download PDF": "PDF డౌన్‌లోడ్ చేయండి",
   "Clinical summary PDF preview": "వైద్య సారాంశం PDF ప్రివ్యూ", "Back to summary": "సారాంశానికి తిరిగి వెళ్లండి",
   "Delete session data": "సెషన్ సమాచారాన్ని తొలగించండి",
-  "Delete this session and its locally stored documents and PDF?": "ఈ సెషన్‌తో పాటు స్థానికంగా నిల్వ చేసిన పత్రాలు మరియు PDFను తొలగించాలా?",
+  "Home": "ప్రారంభ పేజీ",
+  "Return to Home? Your current session will remain saved, but unsaved changes may be lost.": "ప్రారంభ పేజీకి వెళ్లాలా? మీ ప్రస్తుత సెషన్ సేవ్ అయి ఉంటుంది, కానీ సేవ్ చేయని మార్పులు పోవచ్చు.",
+  "Are you sure you want to delete this consultation session and its associated data? This action cannot be undone.": "ఈ సంప్రదింపు సెషన్ మరియు దానికి సంబంధించిన సమాచారాన్ని తొలగించాలనుకుంటున్నారా? ఈ చర్యను రద్దు చేయలేరు.",
+  "Session data deleted successfully.": "సెషన్ సమాచారం విజయవంతంగా తొలగించబడింది.",
   "Local session ID:": "స్థానిక సెషన్ గుర్తింపు:", "AI-generated summaries are drafts for qualified physician review. This prototype is not a diagnostic service and is not production or regulatory compliant.": "AI రూపొందించిన సారాంశాలు అర్హత కలిగిన వైద్యుడి సమీక్ష కోసం ముసాయిదాలు మాత్రమే. ఈ నమూనా రోగనిర్ధారణ సేవ కాదు; ఉత్పత్తి లేదా నియంత్రణ అనుగుణత కలిగిన వ్యవస్థ కూడా కాదు.",
   "Voice recognition is not supported by this browser.": "ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు.",
   "Speech synthesis is not supported by this browser.": "ఈ బ్రౌజర్‌లో మాటల సంశ్లేషణ అందుబాటులో లేదు.",
@@ -728,7 +731,7 @@ export default function App() {
   }
 
   async function endSession() {
-    if (!window.confirm(tr(language, "Delete this session and its locally stored documents and PDF?"))) {
+    if (!window.confirm(tr(language, "Are you sure you want to delete this consultation session and its associated data? This action cannot be undone."))) {
       return;
     }
     setBusy(true);
@@ -738,6 +741,7 @@ export default function App() {
       sessionStorage.removeItem("patientSessionId");
       setSessionId("");
       setInformation(null);
+      setForm(EMPTY_FORM);
       setResponses([]);
       setPatientQuestions([]);
       setDocuments([]);
@@ -748,14 +752,36 @@ export default function App() {
       setPdfUrl("");
       setPage("home");
       setSelectedPatient(null);
+      setPatientConsultations([]);
       setRecordingMetadata(null);
       setRecordingConsent(false);
+      setConsent(false);
+      setError("");
+      setNotice(tr(language, "Session data deleted successfully."));
       await loadDashboard();
     } catch (requestError) {
       setError(localizedError(requestError, language));
     } finally {
       setBusy(false);
     }
+  }
+
+  function navigateHome() {
+    const hasUnsavedPatient = page === "patient-registration" &&
+      Object.keys(EMPTY_PATIENT_FORM).some(
+        (field) => patientForm[field] !== EMPTY_PATIENT_FORM[field],
+      );
+    const hasActiveSession = Boolean(sessionId) &&
+      page !== "home" &&
+      page !== "patient-details";
+    if (
+      (hasUnsavedPatient || hasActiveSession) &&
+      !window.confirm(tr(language, "Return to Home? Your current session will remain saved, but unsaved changes may be lost."))
+    ) {
+      return;
+    }
+    setError("");
+    setPage("home");
   }
 
   if (!restoreChecked) {
@@ -776,6 +802,16 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true">C</span>
           <span>CareNote <small>Doctor consultation assistant</small></span>
         </a>
+        {page !== "home" && (
+          <button
+            className="button button-secondary header-home"
+            type="button"
+            onClick={navigateHome}
+            disabled={busy}
+          >
+            {tr(language, "Home")}
+          </button>
+        )}
         <div className="header-note">
           {doctor?.name || "Local Doctor"} · Local prototype
           <select

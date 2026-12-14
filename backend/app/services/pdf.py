@@ -1,5 +1,8 @@
-from html import escape
+from collections.abc import Mapping
+from html import escape, unescape
 from pathlib import Path
+import os
+import re
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -27,6 +30,120 @@ MUTED = colors.HexColor("#526477")
 
 def _text(value: str) -> str:
     return escape(value).replace("\n", "<br/>")
+
+
+def _contains_telugu(value: object) -> bool:
+    """Return whether any value that may be printed contains Telugu code points."""
+    if isinstance(value, str):
+        return any("\u0c00" <= character <= "\u0c7f" for character in value)
+    if isinstance(value, Mapping):
+        return any(_contains_telugu(item) for item in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return any(_contains_telugu(item) for item in value)
+    if hasattr(value, "model_dump"):
+        return _contains_telugu(value.model_dump(mode="python"))
+    return False
+
+
+def _contains_indic(value: object) -> bool:
+    if isinstance(value, str):
+        return any(
+            "\u0900" <= character <= "\u0bff"
+            or "\u0c80" <= character <= "\u0d7f"
+            for character in value
+        )
+    if isinstance(value, Mapping):
+        return any(_contains_indic(item) for item in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return any(_contains_indic(item) for item in value)
+    if hasattr(value, "model_dump"):
+        return _contains_indic(value.model_dump(mode="python"))
+    return False
+
+
+def _iter_strings(value: object):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _iter_strings(item)
+    elif hasattr(value, "model_dump"):
+        yield from _iter_strings(value.model_dump(mode="python"))
+
+
+def _indic_fallback_font() -> Path:
+    candidates = (
+        Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "Nirmala.ttc",
+        Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansDevanagari-Regular.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Nirmala.ttc"),
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        "An Indic fallback font (Nirmala UI or Noto Sans Devanagari) is required."
+    )
+
+
+def _script_markup(value: str, default_font: str, bold: bool | None = None) -> str:
+    chunks: list[str] = []
+    chunk = ""
+    chunk_font = ""
+    bold = default_font.endswith("Bold") if bold is None else bold
+
+    def append_chunk() -> None:
+        if not chunk:
+            return
+        escaped = escape(chunk, quote=False).replace("\n", "<br/>")
+        if chunk_font == default_font:
+            chunks.append(escaped)
+        else:
+            chunks.append(f'<font name="{chunk_font}">{escaped}</font>')
+
+    for character in value:
+        codepoint = ord(character)
+        font = (
+            "NirmalaIndicBold"
+            if bold and "NirmalaIndicBold" in pdfmetrics.getRegisteredFontNames()
+            and 0x0c00 <= codepoint <= 0x0c7f
+            else "NotoTelugu"
+            if 0x0c00 <= codepoint <= 0x0c7f
+            else "NirmalaIndicBold"
+            if bold and "NirmalaIndicBold" in pdfmetrics.getRegisteredFontNames()
+            and 0x0900 <= codepoint <= 0x0d7f
+            else "NirmalaIndic"
+            if 0x0900 <= codepoint <= 0x0d7f
+            else default_font
+        )
+        if chunk and font != chunk_font:
+            append_chunk()
+            chunk = ""
+        chunk_font = font
+        chunk += character
+    append_chunk()
+    return "".join(chunks)
+
+
+def _fallback_markup(markup: str, default_font: str) -> str:
+    parts = re.split(r"(<[^>]+>)", markup)
+    output = []
+    bold_depth = 0
+    for part in parts:
+        if part.startswith("<"):
+            output.append(part)
+            if part == "<b>":
+                bold_depth += 1
+            elif part == "</b>" and bold_depth:
+                bold_depth -= 1
+        else:
+            output.append(
+                _script_markup(unescape(part), default_font, bold=bool(bold_depth))
+            )
+    return "".join(output)
 
 
 class AccessibleParagraph(Paragraph):
@@ -59,11 +176,18 @@ class AccessibleParagraph(Paragraph):
 def _formatted_paragraph(
     markup: str, actual_text: str, style: ParagraphStyle
 ) -> AccessibleParagraph:
+    if style.shaping:
+        markup = _fallback_markup(markup, style.fontName)
     return AccessibleParagraph(markup, style, actual_text)
 
 
 def _paragraph(value: str, style: ParagraphStyle) -> Paragraph:
-    return AccessibleParagraph(_text(value), style, value)
+    markup = (
+        _script_markup(value, style.fontName)
+        if style.shaping
+        else _text(value)
+    )
+    return AccessibleParagraph(markup, style, value)
 
 
 def _section(
@@ -128,18 +252,6 @@ def build_pdf(
     approved_at: str | None = None,
 ) -> None:
     styles = getSampleStyleSheet()
-    font_regular = "Helvetica"
-    font_bold = "Helvetica-Bold"
-    if language == "te":
-        telugu_font = Path(__file__).resolve().parents[1] / "fonts" / "NotoSansTelugu.ttf"
-        if not telugu_font.is_file():
-            raise FileNotFoundError("The embedded Noto Sans Telugu font is required.")
-        if "NotoTelugu" not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(TTFont("NotoTelugu", str(telugu_font)))
-        if not pdfmetrics.getFont("NotoTelugu").shapable:
-            raise RuntimeError("Telugu PDF shaping requires the uharfbuzz dependency.")
-        font_regular = "NotoTelugu"
-        font_bold = "NotoTelugu"
     labels = {
         "en": {
             "title": "Clinical Summary", "draft": "DRAFT",
@@ -259,7 +371,110 @@ def build_pdf(
             "approved_at": "ఆమోద సమయం",
         },
     }[language if language == "te" else "en"]
-    shaping = language == "te"
+    rendered_content = (
+        summary,
+        consultation_transcript,
+        doctor_name,
+        doctor_specialty,
+        doctor_clinic,
+        doctor_recommendations,
+        approved_by,
+        generated_at,
+        consultation_id,
+        labels,
+    )
+    has_telugu = _contains_telugu(rendered_content)
+    has_indic = _contains_indic(rendered_content)
+    script_text = tuple(_iter_strings(rendered_content))
+    has_shaped_scripts = has_telugu or has_indic
+    font_regular = "Helvetica"
+    font_bold = "Helvetica-Bold"
+    shaping = has_shaped_scripts
+    if has_shaped_scripts:
+        telugu_font = Path(__file__).resolve().parents[1] / "fonts" / "NotoSansTelugu.ttf"
+        if has_telugu and not telugu_font.is_file():
+            raise FileNotFoundError("The embedded Noto Sans Telugu font is required.")
+        if has_telugu and "NotoTelugu" not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont("NotoTelugu", str(telugu_font)))
+        if has_telugu and not pdfmetrics.getFont("NotoTelugu").shapable:
+            raise RuntimeError("Telugu PDF shaping requires the uharfbuzz dependency.")
+        if has_telugu:
+            missing_telugu = {
+                ord(character)
+                for text in script_text
+                for character in text
+                if "\u0c00" <= character <= "\u0c7f"
+                and ord(character) not in pdfmetrics.getFont("NotoTelugu").face.charWidths
+            }
+            if missing_telugu:
+                missing = ", ".join(f"U+{codepoint:04X}" for codepoint in sorted(missing_telugu))
+                raise RuntimeError(f"Noto Sans Telugu does not cover: {missing}.")
+        if has_indic:
+            if "NirmalaIndic" not in pdfmetrics.getRegisteredFontNames():
+                fallback_path = _indic_fallback_font()
+                is_collection = fallback_path.suffix.lower() == ".ttc"
+                pdfmetrics.registerFont(TTFont(
+                    "NirmalaIndic", str(fallback_path), subfontIndex=0
+                ) if is_collection else TTFont("NirmalaIndic", str(fallback_path)))
+                if is_collection:
+                    pdfmetrics.registerFont(
+                        TTFont("NirmalaIndicBold", str(fallback_path), subfontIndex=1)
+                    )
+            if not pdfmetrics.getFont("NirmalaIndic").shapable:
+                raise RuntimeError("Indic PDF shaping requires the uharfbuzz dependency.")
+            missing_indic = {
+                ord(character)
+                for text in script_text
+                for character in text
+                if ("\u0900" <= character <= "\u0bff"
+                    or "\u0c80" <= character <= "\u0d7f")
+                and ord(character) not in pdfmetrics.getFont("NirmalaIndic").face.charWidths
+            }
+            if missing_indic:
+                missing = ", ".join(f"U+{codepoint:04X}" for codepoint in sorted(missing_indic))
+                raise RuntimeError(f"The Indic fallback font does not cover: {missing}.")
+        elif has_telugu and "NirmalaIndic" not in pdfmetrics.getRegisteredFontNames():
+            try:
+                fallback_path = _indic_fallback_font()
+            except FileNotFoundError:
+                fallback_path = None
+            if fallback_path is not None:
+                is_collection = fallback_path.suffix.lower() == ".ttc"
+                pdfmetrics.registerFont(TTFont(
+                    "NirmalaIndic", str(fallback_path), subfontIndex=0
+                ) if is_collection else TTFont("NirmalaIndic", str(fallback_path)))
+                if is_collection:
+                    pdfmetrics.registerFont(
+                        TTFont("NirmalaIndicBold", str(fallback_path), subfontIndex=1)
+                    )
+        if "NotoTelugu" in pdfmetrics.getRegisteredFontNames():
+            bold_fallback = (
+                "NirmalaIndicBold"
+                if "NirmalaIndicBold" in pdfmetrics.getRegisteredFontNames()
+                else "NotoTelugu"
+            )
+            pdfmetrics.registerFontFamily(
+                "NotoTelugu", normal="NotoTelugu", bold=bold_fallback,
+                italic="NotoTelugu", boldItalic=bold_fallback,
+            )
+        if "NirmalaIndic" in pdfmetrics.getRegisteredFontNames():
+            bold_fallback = (
+                "NirmalaIndicBold"
+                if "NirmalaIndicBold" in pdfmetrics.getRegisteredFontNames()
+                else "NirmalaIndic"
+            )
+            pdfmetrics.registerFontFamily(
+                "NirmalaIndic", normal="NirmalaIndic", bold=bold_fallback,
+                italic="NirmalaIndic", boldItalic=bold_fallback,
+            )
+        # Noto Sans Telugu contains printable Latin characters as well. Script
+        # runs for other bundled/available Indic glyphs use their own fallback.
+        font_regular = "NotoTelugu" if has_telugu else "NirmalaIndic"
+        font_bold = (
+            "NirmalaIndicBold"
+            if "NirmalaIndicBold" in pdfmetrics.getRegisteredFontNames()
+            else font_regular
+        )
     title = ParagraphStyle(
         "ClinicalTitle",
         parent=styles["Title"],

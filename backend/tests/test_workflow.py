@@ -21,6 +21,95 @@ from backend.app.services.transcription.base_transcription import TranscriptionR
 
 
 class TeluguPdfTests(unittest.TestCase):
+    def _verify_script_pdf(self, directory, name, language, patient_name,
+                           complaint, summary_text, transcript=""):
+        summary = ClinicalSummary(
+            patient_information=PatientInformation(
+                name=patient_name,
+                age=30,
+                consultation_date="2026-12-09",
+            ),
+            chief_complaints=[complaint],
+            ai_generated_clinical_summary=summary_text,
+        )
+        output = Path(directory) / f"{name}.pdf"
+        build_pdf(
+            summary,
+            output,
+            f"{name}-session",
+            "2026-12-09T00:00:00Z",
+            False,
+            language,
+            consultation_transcript=transcript,
+        )
+        document = fitz.open(output)
+        try:
+            extracted = "\n".join(page.get_text() for page in document)
+            fonts = [font for page in document for font in page.get_fonts()]
+            printed_text = patient_name + complaint + summary_text + transcript
+            has_telugu = language == "te" or any(
+                "\u0c00" <= character <= "\u0c7f"
+                for character in printed_text
+            )
+            has_other_indic = any(
+                "\u0900" <= character <= "\u0bff"
+                or "\u0c80" <= character <= "\u0d7f"
+                for character in printed_text
+            )
+            if has_telugu:
+                telugu_fonts = [font for font in fonts if "NotoSansTelugu" in font[3]]
+                self.assertTrue(telugu_fonts, "Telugu PDF must use embedded Noto Sans Telugu")
+                for font in telugu_fonts:
+                    extracted_font = document.extract_font(font[0])
+                    self.assertTrue(extracted_font[3], "Noto Sans Telugu must be embedded")
+            else:
+                self.assertFalse(any("NotoSansTelugu" in font[3] for font in fonts))
+            if has_other_indic:
+                indic_fonts = [font for font in fonts if "Nirmala" in font[3]]
+                self.assertTrue(indic_fonts, "Other Indic PDF text must use an embedded fallback font")
+                for font in indic_fonts:
+                    extracted_font = document.extract_font(font[0])
+                    self.assertTrue(extracted_font[3], "Indic fallback font must be embedded")
+            self.assertIn(patient_name, extracted)
+            self.assertIn(complaint, extracted)
+            self.assertIn(summary_text, extracted)
+            if transcript:
+                self.assertIn(transcript, extracted)
+            return output
+        finally:
+            document.close()
+
+    def test_script_based_font_selection_for_english_telugu_and_mixed_text(self):
+        telugu = (
+            "\u0c28\u0c3e\u0c15\u0c41 \u0c1c\u0c4d\u0c35\u0c30\u0c02 "
+            "\u0c09\u0c02\u0c26\u0c3f. \u0c2e\u0c40\u0c15\u0c41 "
+            "\u0c24\u0c32\u0c28\u0c4a\u0c2a\u0c4d\u0c2a\u0c3f "
+            "\u0c0e\u0c28\u0c4d\u0c28\u0c3f \u0c30\u0c4b\u0c1c\u0c41\u0c32\u0c41?"
+        )
+        mixed = telugu + " Fever for 2 days; take 500 mg paracetamol."
+        devanagari = "\u0915\u093e\u092b\u093c"
+        cases = (
+            ("english-only", "en", "Patient One", "Fever", "Fever for two days.", ""),
+            ("telugu-only", "te", telugu, telugu, telugu, ""),
+            ("mixed-en", "en", "Patient Two", mixed, mixed, ""),
+            ("english-session-telugu-transcript", "en", "Patient Three",
+             "Headache", "Headache for two days.", mixed),
+            ("telugu-session-english-terms", "te", "Patient Four",
+             "fever diagnosis", "Metformin 500 mg once daily.", "Fever and BP review."),
+            ("other-indic-fallback", "en", "Patient Five", devanagari,
+             devanagari + " reported.", ""),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = []
+            for name, language, patient_name, complaint, summary_text, transcript in cases:
+                outputs.append(
+                    self._verify_script_pdf(
+                        directory, name, language, patient_name, complaint,
+                        summary_text, transcript,
+                    )
+                )
+            self.assertEqual(len(outputs), 6)
+
     def test_build_pdf_with_telugu_font_and_text(self):
         patient = PatientInformation(
             name="విద్యార్థి",
@@ -656,6 +745,48 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.assertEqual(
             [entry["consultation_id"] for entry in history.json()],
             [consultation_id],
+        )
+
+    def test_deleting_consultation_preserves_patient_and_other_consultations(self):
+        patient = self.client.post(
+            "/api/patients",
+            json={"name": "Preserved Patient", "medical_history": ["Asthma"]},
+        )
+        self.assertEqual(patient.status_code, 201, patient.text)
+        patient_id = patient.json()["patient_id"]
+        consultations = [
+            self.client.post(
+                "/api/consultations",
+                json={"patient_id": patient_id},
+            )
+            for _ in range(2)
+        ]
+        for response in consultations:
+            self.assertEqual(response.status_code, 201, response.text)
+
+        deleted_id = consultations[0].json()["consultation_id"]
+        preserved_id = consultations[1].json()["consultation_id"]
+        removed = self.client.delete(f"/api/patient/{deleted_id}")
+
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(
+            removed.json(),
+            {"message": "Session data deleted successfully."},
+        )
+        self.assertEqual(
+            self.client.get(f"/api/patients/{patient_id}").json()["name"],
+            "Preserved Patient",
+        )
+        self.assertEqual(
+            self.client.get(f"/api/consultations/{deleted_id}").status_code,
+            404,
+        )
+        history = self.client.get(
+            f"/api/consultations?patient_id={patient_id}"
+        )
+        self.assertEqual(
+            [entry["consultation_id"] for entry in history.json()],
+            [preserved_id],
         )
 
     def test_patient_records_are_scoped_to_the_configured_local_doctor(self):
@@ -1313,7 +1444,15 @@ class PatientWorkflowAPITests(unittest.TestCase):
         pdf.close()
 
         removed = self.client.delete(f"/api/patient/{session_id}")
-        self.assertEqual(removed.status_code, 204)
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(
+            removed.headers["content-type"].split(";")[0],
+            "application/json",
+        )
+        self.assertEqual(
+            removed.json(),
+            {"message": "Session data deleted successfully."},
+        )
         self.assertFalse((self.sessions_root / session_id).exists())
 
     def test_gemini_schema_generation_and_pdf_workflow(self):

@@ -869,8 +869,8 @@ def download_clinical_summary_pdf(session_id: str) -> FileResponse:
     )
 
 
-@app.delete("/api/patient/{session_id}", status_code=204)
-def remove_patient_session(session_id: str) -> None:
+@app.delete("/api/patient/{session_id}")
+def remove_patient_session(session_id: str) -> dict[str, str]:
     with locked_session(session_id):
         try:
             delete_session(session_id)
@@ -878,4 +878,5 @@ def remove_patient_session(session_id: str) -> None:
             raise HTTPException(
                 status_code=404, detail="Patient session not found."
             ) from error
+    return {"message": "Session data deleted successfully."}
 

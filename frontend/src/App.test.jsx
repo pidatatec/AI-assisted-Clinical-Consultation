@@ -12,6 +12,11 @@ vi.mock("./api.js", () => ({
     getPatient: vi.fn(),
     createConsultation: vi.fn(),
     getInformation: vi.fn(),
+    saveResponses: vi.fn(),
+    reportExtractions: vi.fn(),
+    updateSummary: vi.fn(),
+    createPdf: vi.fn(),
+    deleteSession: vi.fn(),
     setRecordingConsent: vi.fn(),
     saveRecordingMetadata: vi.fn(),
     uploadAudioChunk: vi.fn(),
@@ -90,8 +95,63 @@ async function openLiveConsultation() {
   await screen.findByText("Patient consent to record");
 }
 
+function savedSession(summary = null) {
+  return {
+    session_id: "consultation-1",
+    language: "en",
+    patient_id: null,
+    information: {
+      name: "Asha Patient",
+      age: 32,
+      gender: "Female",
+      contact_information: "",
+      consultation_date: "2026-12-10",
+      medical_conditions: [],
+      previous_surgeries: [],
+      current_medications: [],
+      known_allergies: [],
+    },
+    responses: [{ question: "What is bothering you?", answer: "A headache." }],
+    patient_questions: [],
+    documents: [],
+    summary,
+    transcript: null,
+    doctor_recommendations: null,
+    approval: null,
+    recording_consent_at: null,
+    recording: null,
+  };
+}
+
+function savedSummary() {
+  return {
+    generated_at: "2026-12-10T00:00:00Z",
+    approved: true,
+    summary: {
+      patient_information: {
+        name: "Asha Patient",
+        age: 32,
+        gender: "Female",
+        consultation_date: "2026-12-10",
+      },
+      chief_complaints: ["A headache."],
+      history_of_present_illness: "Reported today.",
+      associated_symptoms: [],
+      relevant_medical_history: [],
+      current_medications: [],
+      known_allergies: [],
+      previous_investigation_reports: [],
+      laboratory_findings: [],
+      ai_generated_clinical_summary: "Draft summary.",
+      doctor_remarks: "",
+      missing_or_unavailable_information: [],
+    },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
   MockMediaRecorder.instances = [];
   patientRecord = null;
   stream = {
@@ -110,6 +170,17 @@ beforeEach(() => {
     patientRecord ? [patientRecord] : []
   ));
   api.listConsultations.mockResolvedValue([]);
+  api.saveResponses.mockImplementation(async (_sessionId, responses) => ({ responses }));
+  api.reportExtractions.mockResolvedValue([]);
+  api.updateSummary.mockImplementation(async (_sessionId, summary, approved) => ({
+    ...savedSummary(),
+    summary,
+    approved,
+  }));
+  api.createPdf.mockResolvedValue({ download_url: "/api/clinical-summary/consultation-1/pdf" });
+  api.deleteSession.mockResolvedValue({
+    message: "Session data deleted successfully.",
+  });
   api.createPatient.mockImplementation(async (patient) => {
     patientRecord = {
       ...patient,
@@ -166,6 +237,124 @@ beforeEach(() => {
 
 afterEach(() => {
   restoreMediaDevices();
+  vi.restoreAllMocks();
+});
+
+describe("workflow navigation and session deletion", () => {
+  it("protects unsaved patient registration and Home does not delete data", async () => {
+    render(<App />);
+    await screen.findByText("No patients registered yet");
+    fireEvent.click(screen.getByRole("button", { name: "Register first patient" }));
+    const name = screen.getByLabelText("Patient name *");
+    fireEvent.change(name, { target: { value: "Unsaved Patient" } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+
+    expect(confirm).toHaveBeenCalled();
+    expect(screen.getByLabelText("Patient name *")).toHaveValue("Unsaved Patient");
+    expect(api.deleteSession).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await screen.findByText("No patients registered yet");
+    expect(api.createPatient).not.toHaveBeenCalled();
+    expect(api.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("navigates Home from the summary without deleting the active session", async () => {
+    sessionStorage.setItem("patientSessionId", "consultation-1");
+    api.getInformation.mockResolvedValue(savedSession(savedSummary()));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "AI clinical summary" });
+    const summaryEditor = screen.getAllByRole("textbox")[0];
+    fireEvent.change(summaryEditor, { target: { value: "Unsaved summary edit." } });
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+
+    expect(screen.getByRole("heading", { name: "AI clinical summary" })).toBeInTheDocument();
+    expect(summaryEditor).toHaveValue("Unsaved summary edit.");
+    expect(api.deleteSession).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await screen.findByText("No patients registered yet");
+    expect(confirm).toHaveBeenCalled();
+    expect(sessionStorage.getItem("patientSessionId")).toBe("consultation-1");
+    expect(api.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("navigates Home from the PDF page without deleting the active session", async () => {
+    sessionStorage.setItem("patientSessionId", "consultation-1");
+    api.getInformation.mockResolvedValue(savedSession(savedSummary()));
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "AI clinical summary" });
+    fireEvent.click(screen.getByRole("button", { name: "Create PDF" }));
+    await screen.findByRole("heading", { name: "PDF preview and download" });
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+
+    await screen.findByText("No patients registered yet");
+    expect(sessionStorage.getItem("patientSessionId")).toBe("consultation-1");
+    expect(api.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps Back navigation, confirms PDF deletion, and clears a deleted session", async () => {
+    sessionStorage.setItem("patientSessionId", "consultation-1");
+    api.getInformation.mockResolvedValue(savedSession(savedSummary()));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "AI clinical summary" });
+    fireEvent.click(screen.getByRole("button", { name: "Create PDF" }));
+    await screen.findByRole("heading", { name: "PDF preview and download" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to summary" }));
+    await screen.findByRole("heading", { name: "AI clinical summary" });
+    fireEvent.click(screen.getByRole("button", { name: "Create PDF" }));
+    await screen.findByRole("heading", { name: "PDF preview and download" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete session data" }));
+    expect(confirm).toHaveBeenCalledWith(
+      "Are you sure you want to delete this consultation session and its associated data? This action cannot be undone.",
+    );
+    expect(api.deleteSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "PDF preview and download" })).toBeInTheDocument();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Delete session data" }));
+    await screen.findByText("No patients registered yet");
+    expect(api.deleteSession).toHaveBeenCalledWith("consultation-1");
+    expect(sessionStorage.getItem("patientSessionId")).toBeNull();
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Session data deleted successfully.",
+    );
+  });
+
+  it("navigates Home from review without deleting the session", async () => {
+    sessionStorage.setItem("patientSessionId", "consultation-1");
+    api.getInformation.mockResolvedValue(savedSession());
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Patient conversation" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to documents" }));
+    await screen.findByRole("heading", { name: "Medical documents" });
+    fireEvent.click(screen.getByRole("button", { name: "Back to conversation" }));
+    await screen.findByRole("heading", { name: "Patient conversation" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to documents" }));
+    await screen.findByRole("heading", { name: "Medical documents" });
+    fireEvent.click(screen.getByRole("button", { name: "Review information" }));
+    await screen.findByRole("heading", { name: "Review before submission" });
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+
+    await screen.findByText("No patients registered yet");
+    expect(confirm).toHaveBeenCalled();
+    expect(sessionStorage.getItem("patientSessionId")).toBe("consultation-1");
+    expect(api.deleteSession).not.toHaveBeenCalled();
+  });
 });
 
 describe("doctor patient registration and recording", () => {
