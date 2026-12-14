@@ -1,0 +1,37 @@
+{
+  "models_directory_environment_variable": "CARENTE_MODELS_DIR",
+  "default_models_directory": "models",
+  "disk_space_reserve_bytes": 10485760,
+  "system_dependencies": [
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "executable": "ffmpeg",
+      "version_arguments": ["-version"],
+      "environment_override": "FFMPEG_PATH",
+      "required_by_models": ["shruti-telugu"],
+      "install_instructions": {
+        "windows": "Install with: winget install --id Gyan.FFmpeg --exact --source winget",
+        "linux": "Install FFmpeg with your distribution package manager (for example: sudo apt install ffmpeg, sudo dnf install ffmpeg, or sudo pacman -S ffmpeg).",
+        "macos": "Install with Homebrew: brew install ffmpeg"
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "shruti-telugu",
+      "name": "Shruti Telugu ASR",
+      "type": "asr",
+      "provider": "shruti",
+      "enabled": true,
+      "required": true,
+      "install_subdirectory": "shruti",
+      "filename": "shruti-telugu.cact",
+      "model_path_environment_variable": "SHRUTI_MODEL_PATH",
+      "url": "https://huggingface.co/udgamlabs/shruti-telugu/resolve/main/shruti-telugu.cact",
+      "size_bytes": 29742633,
+      "sha256": "197166720f32163bc2102ebf9dc0374d51ec9928175649071da92d943cca0d9e",
+      "requires_system_dependencies": ["ffmpeg"]
+    }
+  ]
+}

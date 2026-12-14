@@ -3,8 +3,18 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = BACKEND_ROOT.parent
 load_dotenv(PROJECT_ROOT / ".env")
+
+_models_directory = Path(
+    os.environ.get("CARENTE_MODELS_DIR") or BACKEND_ROOT / "models"
+).expanduser()
+MODELS_DIR = (
+    _models_directory
+    if _models_directory.is_absolute()
+    else BACKEND_ROOT / _models_directory
+).resolve()
 
 DATA_ROOT = Path(
     os.environ.get("PATIENT_DATA_DIR", PROJECT_ROOT / "backend" / "data")

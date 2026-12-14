@@ -138,6 +138,19 @@ class ShrutiServiceTests(unittest.TestCase):
             ):
                 shruti_service._load_model(str(missing))
 
+    def test_relative_model_path_override_is_resolved_from_backend_directory(self):
+        with patch.dict(os.environ, {"SHRUTI_MODEL_PATH": "custom-models/shruti.cact"}):
+            service = shruti_service.ShrutiTranscriptionService()
+        self.assertEqual(
+            service.model_path,
+            (shruti_service.BACKEND_ROOT / "custom-models" / "shruti.cact").resolve(),
+        )
+
+    def test_blank_model_path_setting_uses_configured_default(self):
+        with patch.dict(os.environ, {"SHRUTI_MODEL_PATH": ""}):
+            service = shruti_service.ShrutiTranscriptionService()
+        self.assertEqual(service.model_path, shruti_service.DEFAULT_MODEL_PATH.resolve())
+
     def test_audio_conversion_combines_chunks_without_changing_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

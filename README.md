@@ -35,66 +35,116 @@ as supporting structured output and PDF input; select it explicitly by setting
 `GEMINI_MODEL=gemini-3.8-flash` in `.env` and restarting the backend. Model
 availability and pricing still depend on the account and API access.
 
-## Start the application (Windows PowerShell)
+## Install and start CareNote
 
-From the repository root, create a Python environment and install backend
-dependencies:
+Use Python 3.10 or newer, Node.js 20 or newer, and npm on Windows, Linux, or
+macOS. Setup is centralized in the root `setup.py`; it installs the Python
+packages listed in `backend/requirements.txt`, checks system dependencies,
+downloads required configured models, and verifies their size and SHA-256. It
+uses paths anchored to `backend/`, so it can be launched from any working
+directory. It never downloads models when the application starts.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r backend\requirements.txt
-hf --help
-python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
-```
+The setup downloads Shruti Telugu ASR from the configured public Hugging Face
+URL to `backend/models/shruti/shruti-telugu.cact` by default. A verified local
+copy is reused. Downloads are written to a temporary file and installed only
+after size and checksum verification. If the network is unavailable, a download
+fails, or there is insufficient disk space, setup reports the issue and leaves
+the model file uninstalled or preserves the previous file.
 
-The `cactus-compute` dependency includes the Hugging Face `hf` download CLI.
-The Shruti service uses Cactus's native Windows runtime; the model loads on the
-first transcription and stays cached for the life of the backend process.
+### Windows (PowerShell)
 
-### Shruti and FFmpeg on Windows
-
-The official `udgamlabs/shruti-telugu` model is expected at
-`backend\models\shruti\shruti-telugu.cact`. If it is not already there, download
-it from the repository root:
+From the repository root:
 
 ```powershell
-New-Item -ItemType Directory -Force backend\models\shruti | Out-Null
-hf download udgamlabs/shruti-telugu shruti-telugu.cact --local-dir backend\models\shruti
-if ($LASTEXITCODE -ne 0) { throw "Shruti model download failed; correct the network issue and rerun the command." }
-$model = Get-Item backend\models\shruti\shruti-telugu.cact
-if ($model.Length -ne 29742633) { throw "The Shruti model download is incomplete; rerun the download command." }
-if ((Get-FileHash $model.FullName -Algorithm SHA256).Hash -ne "197166720F32163BC2102EBF9DC0374D51EC9928175649071DA92D943CCA0D9E") { throw "The Shruti model checksum does not match the official file." }
-```
-
-The backend does not download the model at startup. Hugging Face's download
-command can be rerun after an interrupted transfer; the application only loads a
-local model and reports a clear error if it is absent or invalid.
-
-Install FFmpeg if it is not present:
-
-```powershell
+winget install --id Python.Python.3.12 --exact
+winget install --id OpenJS.NodeJS.LTS --exact
 winget install --id Gyan.FFmpeg --exact --source winget
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe setup.py
 ```
 
-Verify it with `ffmpeg -version` after opening a new terminal. If FFmpeg is not
-on `PATH`, the backend also checks the standard per-user WinGet installation
-location, regardless of the backend's current working directory. For a custom
-installation, set `FFMPEG_PATH` to the full executable path before starting the
-backend, for example:
+The launcher is also available as `setup.bat`. It uses the repository `.venv`
+when present, otherwise the Python launcher (`py -3`) or `python` on `PATH`:
 
 ```powershell
-$env:FFMPEG_PATH = "C:\Tools\ffmpeg\bin\ffmpeg.exe"
-& $env:FFMPEG_PATH -version
+.\setup.bat
 ```
 
-Restart the backend after changing environment variables. FFmpeg combines the
-saved browser recording chunks into a temporary mono, 16 kHz PCM WAV. The
-original uploaded chunks are not modified or deleted.
+### Linux
 
-In a second PowerShell window, start the frontend:
+On Debian or Ubuntu, install Python, venv support, FFmpeg, Node.js, and npm:
+
+```bash
+sudo apt update
+sudo apt install python3 python3-venv python3-pip ffmpeg nodejs npm
+python3 --version
+node --version
+npm --version
+```
+
+Confirm Python is 3.10+ and Node is 20+; if your distribution provides an older
+Node version, install Node.js 20+ from the Node.js package source for that
+distribution. Then, from the repository root:
+
+```bash
+python3 -m venv .venv
+bash setup.sh
+```
+
+### macOS
+
+Install Homebrew, then install Python 3.10+, Node.js 20+, and FFmpeg:
+
+```bash
+brew install python@3.12 node ffmpeg
+python3 --version
+node --version
+npm --version
+```
+
+Then, from the repository root:
+
+```bash
+python3 -m venv .venv
+bash setup.sh
+```
+
+### Configure optional paths and system dependencies
+
+FFmpeg is required for Shruti audio conversion. Setup checks that it runs and
+prints platform-specific installation guidance when it is missing. It does not
+silently install system packages or request administrator access. Install
+FFmpeg, then rerun setup. If FFmpeg is installed outside `PATH`, put its full
+path in `FFMPEG_PATH` in `.env` (for example,
+`FFMPEG_PATH=C:\Tools\ffmpeg\bin\ffmpeg.exe` on Windows).
+
+The default model directory is `backend/models`. Set `CARENTE_MODELS_DIR` in
+`.env` to customize it; relative values resolve from `backend/`. To override the
+model file itself, set `SHRUTI_MODEL_PATH`; relative values also resolve from
+`backend/`. The same variables are read by setup and by the Shruti loader.
+`.env.example` lists these optional settings. Model files are excluded from Git.
+
+To skip a step, use `python setup.py --skip-python-dependencies` or
+`python setup.py --skip-models`. Models added to `backend/model_registry.json`
+can be selected with `--model MODEL_ID` or installed with `--all-models`.
+
+### Run the backend and frontend
+
+After setup succeeds, start the backend from the repository root. On Windows:
 
 ```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+On Linux and macOS:
+
+```bash
+.venv/bin/python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, install and start the frontend on any platform:
+
+```bash
 cd frontend
 npm install
 npm run dev
@@ -138,11 +188,10 @@ for Gemini questions and summary/document processing.
 `TRANSCRIPTION_PROVIDER` accepts `browser`, `shruti`, or `whisper`. Browser
 speech recognition remains in the patient-intake conversation. The doctor
 consultation can transcribe its saved recording with local Shruti Telugu after
-recording consent. Install the `cactus-compute` dependency, put
-`shruti-telugu.cact` at `backend/models/shruti/shruti-telugu.cact`, and install
-FFmpeg on the backend host. Set `SHRUTI_MODEL_PATH` to override the model path.
-The model loads lazily and is reused. Audio chunks stay unchanged; FFmpeg creates
-a temporary mono 16 kHz WAV for inference. Shruti returns text without speaker
+recording consent. Run the root setup script once to install `cactus-compute`,
+the configured Shruti model, and verify FFmpeg. The model loads lazily and is
+reused; model files are not downloaded at startup. Audio chunks stay unchanged;
+FFmpeg creates a temporary mono 16 kHz WAV for inference. Shruti returns text without speaker
 labels or timestamps. The doctor reviews the raw transcript, the existing rule
 processor prepares a separate punctuated version, and doctor edits are saved
 separately. The Gemini summary endpoint requires this review and still requires

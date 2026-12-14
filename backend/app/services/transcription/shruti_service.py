@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -17,11 +18,30 @@ from .base_transcription import (
     TranscriptionProviderUnavailableError,
     TranscriptionResult,
 )
+from ...config import BACKEND_ROOT, MODELS_DIR
 
-PROJECT_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_MODEL_PATH = PROJECT_ROOT / "backend" / "models" / "shruti" / "shruti-telugu.cact"
-MODEL_SIZE_BYTES = 29_742_633
-MODEL_SHA256 = "197166720f32163bc2102ebf9dc0374d51ec9928175649071da92d943cca0d9e"
+PROJECT_ROOT = BACKEND_ROOT.parent
+
+
+def _shruti_model_config() -> dict[str, Any]:
+    registry_path = BACKEND_ROOT / "model_registry.json"
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        return next(model for model in registry["models"] if model["id"] == "shruti-telugu")
+    except (OSError, ValueError, KeyError, StopIteration) as error:
+        raise RuntimeError(
+            f"The Shruti Telugu model configuration is unavailable: {registry_path}"
+        ) from error
+
+
+SHRUTI_MODEL_CONFIG = _shruti_model_config()
+DEFAULT_MODEL_PATH = (
+    MODELS_DIR
+    / SHRUTI_MODEL_CONFIG["install_subdirectory"]
+    / SHRUTI_MODEL_CONFIG["filename"]
+)
+MODEL_SIZE_BYTES = int(SHRUTI_MODEL_CONFIG["size_bytes"])
+MODEL_SHA256 = SHRUTI_MODEL_CONFIG["sha256"].lower()
 _MODEL_LOAD_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
 _LOGGER = logging.getLogger(__name__)
@@ -74,7 +94,7 @@ def _validate_model_file(path: Path) -> None:
     if not exists:
         raise TranscriptionProviderUnavailableError(
             "Shruti Telugu model was not found at "
-            f"{path}. Place shruti-telugu.cact in backend/models/shruti."
+            f"{path}. Run the project setup script to install required models."
         )
     if size != MODEL_SIZE_BYTES:
         raise TranscriptionProviderUnavailableError(
@@ -208,8 +228,12 @@ class ShrutiTranscriptionService(BaseTranscriptionService):
     provider_name = "shruti"
 
     def __init__(self, model_path: Path | str | None = None) -> None:
-        self.model_path = Path(
-            model_path or os.environ.get("SHRUTI_MODEL_PATH", DEFAULT_MODEL_PATH)
+        configured_path = model_path or os.environ.get(
+            SHRUTI_MODEL_CONFIG["model_path_environment_variable"]
+        ) or DEFAULT_MODEL_PATH
+        path = Path(configured_path).expanduser()
+        self.model_path = (
+            path if path.is_absolute() else BACKEND_ROOT / path
         ).resolve()
 
     async def transcribe_files(
