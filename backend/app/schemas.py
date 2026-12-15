@@ -164,6 +164,7 @@ class SessionInformation(APIModel):
     recording: Optional[dict[str, Any]] = None
     transcript: Optional[TranscriptRecord] = None
     doctor_recommendations: Optional[DoctorRecommendations] = None
+    patient_recommendations: Optional[dict[str, Any]] = None
     approval: Optional[DoctorApproval] = None
     information: Optional[PatientInformation] = None
     responses: list[QuestionResponse] = Field(default_factory=list)

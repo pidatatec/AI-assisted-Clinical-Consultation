@@ -50,6 +50,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(recommendations),
     }),
+  generatePatientRecommendations: (consultationId) =>
+    request(`/api/consultations/${consultationId}/patient-recommendations/generate`, { method: "POST" }),
+  savePatientRecommendations: (consultationId, recommendations) =>
+    request(`/api/consultations/${consultationId}/patient-recommendations`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(recommendations),
+    }),
   approveConsultation: (consultationId, approved = true) =>
     request(`/api/consultations/${consultationId}/approval`, {
       method: "POST",

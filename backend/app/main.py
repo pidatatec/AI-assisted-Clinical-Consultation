@@ -191,6 +191,7 @@ def _session_response(data: dict[str, Any]) -> SessionInformation:
         ),
         transcript=transcript,
         doctor_recommendations=data.get("doctor_recommendations"),
+        patient_recommendations=data.get("patient_recommendations"),
         approval={
             "approved": data.get("summary_approved", False),
             "approved_by": data.get("summary_approved_by"),
@@ -825,6 +826,11 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
                 ),
                 doctor_recommendations=(
                     doctor_recommendations
+                    if data.get("patient_id")
+                    else None
+                ),
+                patient_recommendations=(
+                    data.get("patient_recommendations")
                     if data.get("patient_id")
                     else None
                 ),

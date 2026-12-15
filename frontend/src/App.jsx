@@ -289,6 +289,7 @@ export default function App() {
   const [summaryRecord, setSummaryRecord] = useState(null);
   const [transcriptRecord, setTranscriptRecord] = useState(null);
   const [doctorRecommendations, setDoctorRecommendations] = useState(null);
+  const [patientRecommendations, setPatientRecommendations] = useState(null);
   const [consultationApproval, setConsultationApproval] = useState(null);
   const [pdfUrl, setPdfUrl] = useState("");
   const [consent, setConsent] = useState(false);
@@ -457,6 +458,7 @@ export default function App() {
       setSummaryRecord(null);
       setTranscriptRecord(saved.transcript || null);
       setDoctorRecommendations(saved.doctor_recommendations || null);
+      setPatientRecommendations(saved.patient_recommendations || null);
       setConsultationApproval(saved.approval || null);
       setPdfUrl("");
       setRecordingConsent(Boolean(saved.recording_consent_at));
@@ -487,6 +489,7 @@ export default function App() {
       setSummaryRecord(saved.summary || null);
       setTranscriptRecord(saved.transcript || null);
       setDoctorRecommendations(saved.doctor_recommendations || null);
+      setPatientRecommendations(saved.patient_recommendations || null);
       setConsultationApproval(saved.approval || null);
       setRecordingConsent(Boolean(saved.recording_consent_at));
       setRecordingMetadata(saved.recording || null);
@@ -496,7 +499,7 @@ export default function App() {
           saved.summary
             ? saved.doctor_recommendations
               ? saved.approval?.approved ? "approval" : "recommendations"
-              : "doctor-summary"
+              : saved.patient_recommendations ? "patient-recommendations" : "doctor-summary"
             : saved.transcript
               ? "transcript"
               : "live",
@@ -551,6 +554,7 @@ export default function App() {
       setSummaryRecord(null);
       setTranscriptRecord(null);
       setDoctorRecommendations(null);
+      setPatientRecommendations(null);
       setConsultationApproval(null);
       setPdfUrl("");
       setConsent(false);
@@ -684,6 +688,30 @@ export default function App() {
     }
   }
 
+  async function generatePatientRecommendations() {
+    setBusy(true);
+    setError("");
+    try {
+      const generated = await api.generatePatientRecommendations(sessionId);
+      setPatientRecommendations(generated);
+      setPage("patient-recommendations");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally { setBusy(false); }
+  }
+
+  async function savePatientRecommendations(recommendations) {
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await api.savePatientRecommendations(sessionId, recommendations);
+      setPatientRecommendations(saved);
+      setPage("recommendations");
+    } catch (requestError) {
+      setError(localizedError(requestError, language));
+    } finally { setBusy(false); }
+  }
+
   async function approveConsultation() {
     setBusy(true);
     setError("");
@@ -748,6 +776,7 @@ export default function App() {
       setSummaryRecord(null);
       setTranscriptRecord(null);
       setDoctorRecommendations(null);
+      setPatientRecommendations(null);
       setConsultationApproval(null);
       setPdfUrl("");
       setPage("home");
@@ -922,14 +951,23 @@ export default function App() {
             busy={busy}
             onBack={() => setPage("transcript")}
             onSave={saveEditedSummary}
-            onContinue={() => setPage("recommendations")}
+            onContinue={generatePatientRecommendations}
+          />
+        )}
+        {page === "patient-recommendations" && patientRecommendations && (
+          <PatientRecommendationsPage
+            record={patientRecommendations}
+            busy={busy}
+            onBack={() => setPage("doctor-summary")}
+            onRegenerate={generatePatientRecommendations}
+            onSave={savePatientRecommendations}
           />
         )}
         {page === "recommendations" && summaryRecord && (
           <DoctorRecommendationsPage
             record={doctorRecommendations}
             busy={busy}
-            onBack={() => setPage("doctor-summary")}
+            onBack={() => setPage(patientRecommendations ? "patient-recommendations" : "doctor-summary")}
             onContinue={saveDoctorRecommendations}
           />
         )}
@@ -1588,7 +1626,52 @@ function DoctorSummaryPage({ record, busy, onBack, onSave, onContinue }) {
         <button className="button button-quiet" type="button" onClick={onBack}>Back to transcript</button>
         <div className="button-group">
           {changed && <button className="button button-secondary" type="button" disabled={busy} onClick={() => onSave(updatedSummary, false)}>Save summary edits</button>}
-          <button className="button button-primary" type="button" disabled={busy} onClick={continueToRecommendations}>Continue to doctor recommendations</button>
+          <button className="button button-primary" type="button" disabled={busy} onClick={continueToRecommendations}>Continue to AI patient recommendations</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PatientRecommendationsPage({ record, busy, onBack, onRegenerate, onSave }) {
+  const [draft, setDraft] = useState(record);
+  useEffect(() => setDraft(record), [record]);
+  const categories = [
+    ["lifestyle", "Lifestyle"], ["home_care", "Home Care"], ["medical", "Medical"],
+  ];
+  function updateItem(category, id, change) {
+    setDraft((current) => ({
+      ...current,
+      [category]: { ...current[category], items: current[category].items.map((item) =>
+        item.recommendation_id === id ? { ...item, ...change, ...(change.text !== undefined ? { edited: true } : {}) } : item,
+      ) },
+    }));
+  }
+  return (
+    <section className="content-card">
+      <PageHeading eyebrow="PATIENT RECOMMENDATIONS" title="Review AI generated recommendations" description="These are AI generated suggestions, not a diagnosis or prescription. Edit each item and approve or reject it before saving." />
+      <p className="draft-disclaimer">Medical options are for the treating doctor to evaluate. Medication changes require doctor review. No drug dosages are generated.</p>
+      {draft.insufficient_information?.length > 0 && <section className="summary-section"><h2>Insufficient information / further evaluation</h2>{draft.insufficient_information.map((item, i) => <p key={i}>{item}</p>)}</section>}
+      {categories.map(([key, title]) => (
+        <section className="summary-section ai-content" key={key}>
+          <h2>{title} <small>· AI generated suggestions</small></h2>
+          {draft[key].items.length ? draft[key].items.map((item) => (
+            <article className="recommendation-item" key={item.recommendation_id}>
+              <label className="field"><span>{title} recommendation</span><textarea rows="2" maxLength="3000" value={item.text} onChange={(event) => updateItem(key, item.recommendation_id, { text: event.target.value })} /></label>
+              <p>Status: {item.status}{item.edited ? " · Doctor edited" : " · AI generated"}</p>
+              <div className="button-group">
+                <button type="button" className={`button ${item.status === "approved" ? "button-primary" : "button-secondary"}`} onClick={() => updateItem(key, item.recommendation_id, { status: "approved" })}>Approve</button>
+                <button type="button" className={`button ${item.status === "rejected" ? "button-primary" : "button-quiet"}`} onClick={() => updateItem(key, item.recommendation_id, { status: "rejected" })}>Reject</button>
+              </div>
+            </article>
+          )) : <p className="muted">No recommendations generated in this category.</p>}
+        </section>
+      ))}
+      <div className="form-actions">
+        <button className="button button-quiet" type="button" onClick={onBack}>Back to summary</button>
+        <div className="button-group">
+          <button className="button button-secondary" type="button" disabled={busy} onClick={onRegenerate}>Regenerate</button>
+          <button className="button button-primary" type="button" disabled={busy} onClick={() => onSave({ lifestyle: draft.lifestyle, home_care: draft.home_care, medical: draft.medical, insufficient_information: draft.insufficient_information })}>Save reviewed recommendations</button>
         </div>
       </div>
     </section>

@@ -97,6 +97,7 @@ def edit_transcript(
         data["summary_approved_by"] = None
         data["summary_approved_at"] = None
         data["doctor_recommendations"] = None
+        data["patient_recommendations"] = None
         data["pdf_filename"] = None
         save_session(consultation_id, data)
         return _record(consultation_id, transcript)

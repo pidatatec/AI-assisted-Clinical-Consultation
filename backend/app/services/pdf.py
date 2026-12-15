@@ -250,6 +250,7 @@ def build_pdf(
     doctor_recommendations: dict[str, str] | None = None,
     approved_by: str | None = None,
     approved_at: str | None = None,
+    patient_recommendations: dict | None = None,
 ) -> None:
     styles = getSampleStyleSheet()
     labels = {
@@ -378,6 +379,7 @@ def build_pdf(
         doctor_specialty,
         doctor_clinic,
         doctor_recommendations,
+        patient_recommendations,
         approved_by,
         generated_at,
         consultation_id,
@@ -841,6 +843,19 @@ def build_pdf(
                 body,
                 labels["not_provided"],
             )
+    if patient_recommendations is not None:
+        for key, title in (
+            ("lifestyle", "Patient Recommendations — Lifestyle (doctor-approved)"),
+            ("home_care", "Patient Recommendations — Home Care (doctor-approved)"),
+            ("medical", "Patient Recommendations — Medical (doctor-approved)"),
+        ):
+            items = [
+                item["text"]
+                for item in patient_recommendations.get(key, {}).get("items", [])
+                if item.get("status") == "approved"
+            ]
+            if items:
+                _section(story, title, items, heading, body, labels["not_provided"])
     if approved_by or approved_at:
         _section(
             story,

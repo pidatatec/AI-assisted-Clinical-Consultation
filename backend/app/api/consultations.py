@@ -10,6 +10,8 @@ from ..models.consultation import (
     ConsultationRecord,
     DoctorApproval,
     DoctorRecommendations,
+    PatientRecommendations,
+    PatientRecommendationsUpdate,
     RecordingMetadataUpdate,
 )
 from ..services.consultation_service import (
@@ -32,6 +34,12 @@ from ..storage import (
     session_path,
 )
 from ..storage import locked_session, save_session, utc_now
+from ..services.recommendations import generate_patient_recommendations
+from ..services.gemini import (
+    GeminiConfigurationError,
+    GeminiGenerationError,
+    GeminiUnavailableError,
+)
 
 router = APIRouter(prefix="/api/consultations", tags=["consultations"])
 _SHRUTI_MANAGER = TranscriptionManager("shruti")
@@ -42,6 +50,75 @@ _AUDIO_TYPES = {
     "audio/mpeg": ".mp3",
     "audio/mp4": ".m4a",
 }
+
+
+@router.post("/{consultation_id}/patient-recommendations/generate", response_model=PatientRecommendations)
+def generate_recommendations(consultation_id: str) -> PatientRecommendations:
+    with locked_session(consultation_id):
+        try:
+            data = get_doctor_consultation(consultation_id)
+            patient = get_doctor_patient(data["patient_id"])
+        except SessionNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Consultation not found.") from error
+        except (PatientNotFoundError, KeyError) as error:
+            raise HTTPException(status_code=404, detail="Consultation patient not found.") from error
+        transcript = data.get("transcript") or {}
+        if not transcript.get("reviewed_at") or not transcript.get("edited_transcript", "").strip():
+            raise HTTPException(
+                status_code=409,
+                detail="Save the doctor-reviewed transcript before generating recommendations.",
+            )
+        try:
+            generated = generate_patient_recommendations(data, patient.model_dump(mode="json"))
+        except GeminiConfigurationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except GeminiUnavailableError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except GeminiGenerationError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        saved = PatientRecommendations(
+            **generated,
+            generated_at=utc_now(),
+        )
+        data["patient_recommendations"] = saved.model_dump(mode="json")
+        data["pdf_filename"] = None
+        save_session(consultation_id, data)
+        return saved
+
+
+@router.put("/{consultation_id}/patient-recommendations", response_model=PatientRecommendations)
+def update_recommendations(
+    consultation_id: str, update: PatientRecommendationsUpdate
+) -> PatientRecommendations:
+    with locked_session(consultation_id):
+        try:
+            data = get_doctor_consultation(consultation_id)
+        except SessionNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Consultation not found.") from error
+        previous = data.get("patient_recommendations")
+        if not previous:
+            raise HTTPException(status_code=409, detail="Generate recommendations before reviewing them.")
+        old_text = {
+            item["recommendation_id"]: item["text"]
+            for key in ("lifestyle", "home_care", "medical")
+            for item in previous.get(key, {}).get("items", [])
+        }
+        updated = update.model_dump(mode="json")
+        for key in ("lifestyle", "home_care", "medical"):
+            for item in updated[key]["items"]:
+                prior = old_text.get(item["recommendation_id"])
+                if prior is None:
+                    raise HTTPException(status_code=400, detail="Unknown recommendation item.")
+                item["edited"] = item["text"] != prior or bool(item.get("edited"))
+        saved = PatientRecommendations(
+            **updated,
+            generated_at=previous["generated_at"],
+            reviewed_at=utc_now(),
+        )
+        data["patient_recommendations"] = saved.model_dump(mode="json")
+        data["pdf_filename"] = None
+        save_session(consultation_id, data)
+        return saved
 
 
 @router.get("", response_model=list[ConsultationRecord])
@@ -305,6 +382,7 @@ async def transcribe_consultation(consultation_id: str) -> TranscriptRecord:
         data["summary_approved_by"] = None
         data["summary_approved_at"] = None
         data["doctor_recommendations"] = None
+        data["patient_recommendations"] = None
         data["pdf_filename"] = None
         save_session(consultation_id, data)
         return TranscriptRecord(consultation_id=consultation_id, **transcript)

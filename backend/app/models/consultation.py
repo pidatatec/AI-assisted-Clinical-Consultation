@@ -49,6 +49,37 @@ class DoctorApproval(BaseModel):
     approved_at: datetime | None = None
 
 
+class PatientRecommendationItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recommendation_id: str
+    text: str = Field(min_length=1, max_length=3000)
+    status: str = Field(default="pending", pattern=r"^(pending|approved|rejected)$")
+    edited: bool = False
+
+
+class RecommendationCategory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[PatientRecommendationItem] = Field(default_factory=list, max_length=30)
+
+
+class PatientRecommendations(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lifestyle: RecommendationCategory = Field(default_factory=RecommendationCategory)
+    home_care: RecommendationCategory = Field(default_factory=RecommendationCategory)
+    medical: RecommendationCategory = Field(default_factory=RecommendationCategory)
+    insufficient_information: list[str] = Field(default_factory=list, max_length=30)
+    generated_at: datetime
+    reviewed_at: datetime | None = None
+
+
+class PatientRecommendationsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lifestyle: RecommendationCategory
+    home_care: RecommendationCategory
+    medical: RecommendationCategory
+    insufficient_information: list[str] = Field(default_factory=list, max_length=30)
+
+
 class ConsultationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -67,4 +98,5 @@ class ConsultationRecord(BaseModel):
     status: str
     recording: RecordingMetadata | None = None
     doctor_recommendations: DoctorRecommendations | None = None
+    patient_recommendations: PatientRecommendations | None = None
     approval: DoctorApproval | None = None

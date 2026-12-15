@@ -41,6 +41,7 @@ def _record(data: dict[str, Any]) -> ConsultationRecord:
             else None
         ),
         doctor_recommendations=data.get("doctor_recommendations"),
+        patient_recommendations=data.get("patient_recommendations"),
         approval={
             "approved": data.get("summary_approved", False),
             "approved_by": data.get("summary_approved_by"),

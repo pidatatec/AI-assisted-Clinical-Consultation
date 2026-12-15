@@ -250,6 +250,10 @@ td { color: #52687a; line-height: 1.5; }
 .field-hint { margin: -2px 0 10px; }
 .editable-summary textarea { min-height: 180px; }
 .draft-disclaimer { margin: 18px 0 0; padding: 13px; color: #735d2d; background: #fcf8ec; border: 1px solid #eee4c6; border-radius: 8px; font-size: 11px; line-height: 1.6; }
+.recommendation-item { margin: 12px 0; padding: 14px; border: 1px solid #dce5eb; border-radius: 9px; background: #fbfcfd; }
+.recommendation-item .field { margin: 0; }
+.recommendation-item p { color: var(--muted); font-size: 12px; }
+.recommendation-item .button-group { justify-content: flex-start; }
 .summary-actions { flex-wrap: wrap; }
 .pdf-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -10px 0 17px; }
 .pdf-frame { width: 100%; height: min(75vh, 850px); min-height: 520px; border: 1px solid #d9e2e8; border-radius: 8px; background: #f0f3f5; }
