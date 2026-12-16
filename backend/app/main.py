@@ -65,6 +65,7 @@ from .services.gemini import (
     generate_summary,
 )
 from .services.pdf import build_pdf
+from .services.signatures import signature_path
 from .storage import (
     SessionNotFoundError,
     create_session,
@@ -774,6 +775,11 @@ def update_clinical_summary(
         _, data = _session_data(session_id)
         if not data.get("summary"):
             raise HTTPException(status_code=404, detail="Clinical summary not generated.")
+        if data.get("patient_id") and update.approved:
+            raise HTTPException(
+                status_code=409,
+                detail="Approve patient-linked consultations through the doctor approval action.",
+            )
         updated_summary = update.summary.model_dump(mode="json")
         updated_summary["laboratory_findings"] = data["summary"].get(
             "laboratory_findings", []
@@ -798,6 +804,8 @@ def update_clinical_summary(
 def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
     with locked_session(session_id):
         directory, data = _session_data(session_id)
+        if data.get("patient_id") and data.get("doctor_id") != DOCTOR_ID:
+            raise HTTPException(status_code=404, detail="Consultation not found.")
         if not data.get("summary"):
             raise HTTPException(status_code=409, detail="Generate a summary first.")
         if not data.get("summary_approved", False):
@@ -834,6 +842,12 @@ def create_clinical_summary_pdf(session_id: str) -> PDFCreated:
                     if data.get("patient_id")
                     else None
                 ),
+                doctor_signature_path=(
+                    signature_path(DOCTOR_ID)
+                    if data.get("patient_id") and data.get("summary_approved")
+                    else None
+                ),
+                doctor_designation=DOCTOR_SPECIALTY,
                 approved_by=(
                     DOCTOR_NAME
                     if data.get("patient_id")

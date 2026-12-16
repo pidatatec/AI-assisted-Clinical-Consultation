@@ -18,6 +18,12 @@ async function request(path, options = {}) {
 
 export const api = {
   getDoctorProfile: () => request("/api/doctors/me"),
+  getDoctorSignature: () => request("/api/doctors/me/signature"),
+  uploadDoctorSignature: (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return request("/api/doctors/me/signature", { method: "PUT", body: formData });
+  },
   listPatients: () => request("/api/patients"),
   createPatient: (patient) =>
     request("/api/patients", {

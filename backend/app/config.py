@@ -32,6 +32,7 @@ MAX_SESSION_UPLOAD_BYTES = int(
     os.environ.get("MAX_SESSION_UPLOAD_BYTES", str(40 * 1024 * 1024))
 )
 MAX_DOCUMENTS_PER_SESSION = int(os.environ.get("MAX_DOCUMENTS_PER_SESSION", "10"))
+MAX_SIGNATURE_BYTES = int(os.environ.get("MAX_SIGNATURE_BYTES", str(2 * 1024 * 1024)))
 MAX_AUDIO_CHUNK_BYTES = int(
     os.environ.get("MAX_AUDIO_CHUNK_BYTES", str(20 * 1024 * 1024))
 )

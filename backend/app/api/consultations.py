@@ -34,6 +34,7 @@ from ..storage import (
     session_path,
 )
 from ..storage import locked_session, save_session, utc_now
+from ..services.signatures import signature_path
 from ..services.recommendations import generate_patient_recommendations
 from ..services.gemini import (
     GeminiConfigurationError,
@@ -427,6 +428,12 @@ def approve_consultation(
                 status_code=404, detail="Consultation not found."
             ) from error
         if not request.approved:
+            data.setdefault("approval_audit", []).append({
+                "consultation_id": consultation_id,
+                "doctor_id": DOCTOR_ID,
+                "action": "revoked",
+                "timestamp": utc_now().isoformat(),
+            })
             data["summary_approved"] = False
             data["summary_approved_by"] = None
             data["summary_approved_at"] = None
@@ -437,6 +444,11 @@ def approve_consultation(
             raise HTTPException(
                 status_code=409, detail="Generate the clinical summary before approval."
             )
+        if not signature_path(DOCTOR_ID).is_file():
+            raise HTTPException(
+                status_code=409,
+                detail="Upload a doctor signature before approving and signing this consultation.",
+            )
         if data.get("patient_id") and not data.get("doctor_recommendations"):
             raise HTTPException(
                 status_code=409,
@@ -446,6 +458,12 @@ def approve_consultation(
         data["summary_approved"] = True
         data["summary_approved_by"] = DOCTOR_ID
         data["summary_approved_at"] = approved_at.isoformat()
+        data.setdefault("approval_audit", []).append({
+            "consultation_id": consultation_id,
+            "doctor_id": DOCTOR_ID,
+            "action": "approved_and_signed",
+            "timestamp": approved_at.isoformat(),
+        })
         save_session(consultation_id, data)
         return DoctorApproval(
             approved=True,

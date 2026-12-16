@@ -979,6 +979,11 @@ export default function App() {
             approval={consultationApproval}
             doctor={doctor}
             busy={busy}
+            signatureApi={api}
+            onSignatureChanged={() => {
+              setConsultationApproval({ approved: false, approved_by: null, approved_at: null });
+              setSummaryRecord((current) => current ? { ...current, approved: false, approved_by: null, approved_at: null } : current);
+            }}
             onBack={() => setPage("recommendations")}
             onApprove={approveConsultation}
             onGeneratePdf={createDoctorPdf}
@@ -1724,12 +1729,38 @@ function ConsultationApprovalPage({
   approval,
   doctor,
   busy,
+  signatureApi,
+  onSignatureChanged,
   onBack,
   onApprove,
   onGeneratePdf,
 }) {
   const [confirmed, setConfirmed] = useState(Boolean(approval?.approved));
+  const [signature, setSignature] = useState({ registered: false, preview_url: null });
+  const [signatureError, setSignatureError] = useState("");
+  const [signatureBusy, setSignatureBusy] = useState(false);
+  useEffect(() => {
+    signatureApi.getDoctorSignature().then(setSignature).catch((error) => setSignatureError(error.message));
+  }, [signatureApi]);
   useEffect(() => setConfirmed(Boolean(approval?.approved)), [approval]);
+  async function uploadSignature(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setSignatureBusy(true);
+    setSignatureError("");
+    try {
+      setSignature(await signatureApi.uploadDoctorSignature(file));
+      if (approval?.approved) {
+        setConfirmed(false);
+        onSignatureChanged?.();
+      }
+    } catch (error) {
+      setSignatureError(error.message);
+    } finally {
+      setSignatureBusy(false);
+      event.target.value = "";
+    }
+  }
   const sections = [
     ["Doctor-approved assessment", recommendations?.doctor_assessment],
     ["Precautions", recommendations?.precautions],
@@ -1762,6 +1793,17 @@ function ConsultationApprovalPage({
           </div>
         ))}
       </section>
+      <section className="review-section signature-management">
+        <h2>Doctor signature</h2>
+        <p>{signature.registered ? "A signature is registered for this doctor account." : "No signature is registered. Upload your signature before approving and signing."}</p>
+        {signature.registered && signature.preview_url && <img className="doctor-signature-preview" src={`${signature.preview_url}?v=${encodeURIComponent(doctor?.doctor_id || "")}`} alt="Registered doctor signature preview" />}
+        <label className="button button-secondary signature-upload">
+          {signatureBusy ? "Uploading…" : signature.registered ? "Replace signature" : "Upload signature"}
+          <input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" onChange={uploadSignature} disabled={signatureBusy || busy} />
+        </label>
+        <small>PNG or JPEG, up to 2 MB. The uploaded image is stored privately with this doctor profile.</small>
+        {signatureError && <p className="alert alert-error" role="alert">{signatureError}</p>}
+      </section>
       {approval?.approved && (
         <p className="alert alert-success" role="status">
           Approved by {doctor?.name || approval.approved_by} · {approval.approved_at ? new Date(approval.approved_at).toLocaleString() : "Timestamp unavailable"}
@@ -1779,7 +1821,7 @@ function ConsultationApprovalPage({
       <div className="form-actions">
         <button className="button button-quiet" type="button" onClick={onBack}>Edit recommendations</button>
         <div className="button-group">
-          {!approval?.approved && <button className="button button-primary" type="button" disabled={!confirmed || busy} onClick={onApprove}>Approve consultation</button>}
+          {!approval?.approved && <button className="button button-primary" type="button" disabled={!confirmed || busy || !signature.registered} onClick={onApprove}>Approve and Sign</button>}
           <button className="button button-primary" type="button" disabled={!approval?.approved || busy} onClick={onGeneratePdf}>Generate final PDF</button>
         </div>
       </div>

@@ -5,13 +5,14 @@ import os
 import re
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+    Image,
     KeepTogether,
     Paragraph,
     SimpleDocTemplate,
@@ -251,6 +252,9 @@ def build_pdf(
     approved_by: str | None = None,
     approved_at: str | None = None,
     patient_recommendations: dict | None = None,
+    doctor_signature_path: Path | None = None,
+    doctor_designation: str = "",
+    test_signature: bool = False,
 ) -> None:
     styles = getSampleStyleSheet()
     labels = {
@@ -311,6 +315,11 @@ def build_pdf(
             "approval_info": "Approval Information",
             "approved_by": "Approved by",
             "approved_at": "Approval timestamp",
+            "doctor_approval": "Doctor's Approval",
+            "designation": "Designation",
+            "signature_date": "Signature date",
+            "no_signature": "No registered doctor signature is available.",
+            "test_signature": "TEST SIGNATURE — NOT A DOCTOR'S LEGAL SIGNATURE",
         },
         "te": {
             "title": "వైద్య సారాంశం", "draft": "ముసాయిదా",
@@ -370,6 +379,11 @@ def build_pdf(
             "approval_info": "ఆమోద సమాచారం",
             "approved_by": "ఆమోదించినవారు",
             "approved_at": "ఆమోద సమయం",
+            "doctor_approval": "వైద్యుని ఆమోదం",
+            "designation": "హోదా",
+            "signature_date": "సంతకం తేదీ",
+            "no_signature": "నమోదైన వైద్యుని సంతకం అందుబాటులో లేదు.",
+            "test_signature": "పరీక్షా సంతకం — వైద్యుని చట్టబద్ధ సంతకం కాదు",
         },
     }[language if language == "te" else "en"]
     rendered_content = (
@@ -381,6 +395,7 @@ def build_pdf(
         doctor_recommendations,
         patient_recommendations,
         approved_by,
+        doctor_designation,
         generated_at,
         consultation_id,
         labels,
@@ -876,29 +891,40 @@ def build_pdf(
         body,
         labels["not_provided"],
     )
-    story.append(
-        KeepTogether(
-            [
-                _paragraph(labels["doctor"], heading),
-                _paragraph(
-                    labels["doctor_disclaimer"],
-                    body,
-                ),
-                Spacer(1, 5 * mm),
-                _paragraph(
-                    labels["physician_name"] + ": __________________________________________",
-                    body,
-                ),
-                _paragraph(
-                    labels["signature"] + ": _________________________________    "
-                    + labels["date"] + ": ______________",
-                    body,
-                ),
-                Spacer(1, 3 * mm),
-                _paragraph(labels["consultation_id"] + ": " + consultation_id, small),
-            ]
+    if approved:
+        approval_details = ParagraphStyle(
+            "ApprovalDetails",
+            parent=body,
+            alignment=TA_LEFT,
+            leftIndent=0,
+            rightIndent=0,
         )
-    )
+        approval_story = [
+            _paragraph(labels["doctor_approval"], heading),
+            _paragraph(labels["doctor_disclaimer"], approval_details),
+            Spacer(1, 3 * mm),
+        ]
+        if doctor_signature_path and doctor_signature_path.is_file():
+            signature_image = Image(
+                str(doctor_signature_path),
+                width=55 * mm,
+                height=20 * mm,
+                kind="proportional",
+            )
+            signature_image.hAlign = "LEFT"
+            approval_story.append(signature_image)
+            if test_signature:
+                approval_story.append(_paragraph(labels["test_signature"], approval_details))
+        else:
+            approval_story.append(_paragraph(labels["no_signature"], approval_details))
+        approval_story.extend([
+            _paragraph(f'{labels["physician_name"]}: {_text(doctor_name or "Not provided")}', approval_details),
+            _paragraph(f'{labels["designation"]}: {_text(doctor_designation or doctor_specialty or "Not provided")}', approval_details),
+            _paragraph(f'{labels["signature_date"]}: {_text((approved_at or "")[:10] or "Not provided")}', approval_details),
+            Spacer(1, 3 * mm),
+            _paragraph(labels["consultation_id"] + ": " + consultation_id, approval_details),
+        ])
+        story.append(KeepTogether(approval_story))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     document = SimpleDocTemplate(
         str(output_path),

@@ -305,3 +305,7 @@ td { color: #52687a; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+.signature-management { display: grid; gap: 0.55rem; }
+.doctor-signature-preview { display: block; max-width: 280px; max-height: 100px; object-fit: contain; padding: 0.5rem; border: 1px solid #d7e1e8; border-radius: 8px; background: #fff; }
+.signature-upload { position: relative; width: fit-content; overflow: hidden; }
+.signature-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

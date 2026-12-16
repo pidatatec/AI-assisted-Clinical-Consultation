@@ -17,6 +17,7 @@ from backend.app.services.documents import extract_document_text, validate_docum
 from backend.app.services import gemini as gemini_service
 from backend.app.services.punctuation_service import format_text
 from backend.app.services.pdf import build_pdf
+from backend.app.services.signatures import TEST_SIGNATURE_PATH, signature_path
 from backend.app.services.transcription.base_transcription import TranscriptionResult
 
 
@@ -142,6 +143,40 @@ class TeluguPdfTests(unittest.TestCase):
             self.assertIn("వైద్య సారాంశం", text)
             self.assertIn("తలనొప్పి", text)
             self.assertNotIn("\ue000", text)
+
+    def test_signature_section_embeds_test_image_and_handles_missing_image(self):
+        summary = ClinicalSummary(
+            patient_information=PatientInformation(name="Signature Patient", consultation_date="2026-12-09"),
+            chief_complaints=["Review"],
+            ai_generated_clinical_summary="Reviewed summary.",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            signed_path = Path(directory) / "signed.pdf"
+            build_pdf(
+                summary, signed_path, "test-consultation", "2026-12-09T00:00:00Z",
+                False, approved=True, doctor_name="Test Doctor",
+                doctor_designation="Physician", approved_by="Test Doctor",
+                approved_at="2026-12-09T00:00:00Z",
+                doctor_signature_path=TEST_SIGNATURE_PATH, test_signature=True,
+            )
+            document = fitz.open(signed_path)
+            text = "\n".join(page.get_text() for page in document)
+            self.assertIn("Doctor's Approval", text)
+            self.assertIn("TEST SIGNATURE", text)
+            self.assertIn("Test Doctor", text)
+            self.assertTrue(any(page.get_images() for page in document))
+            document.close()
+
+            missing_path = Path(directory) / "missing.pdf"
+            build_pdf(
+                summary, missing_path, "test-consultation", "2026-12-09T00:00:00Z",
+                False, approved=True, doctor_name="Test Doctor",
+                approved_at="2026-12-09T00:00:00Z",
+            )
+            document = fitz.open(missing_path)
+            self.assertIn("No registered doctor signature is available.", "\n".join(page.get_text() for page in document))
+            self.assertFalse(any(page.get_images() for page in document))
+            document.close()
 
     def test_long_telugu_paragraphs_and_tables_remain_searchable_across_pages(self):
         patient = PatientInformation(
@@ -649,6 +684,11 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.sessions_root = Path(self.temporary_directory.name) / "sessions"
         self.sessions_root.mkdir()
         self.patients_root = Path(self.temporary_directory.name) / "patients"
+        self.signatures_root = Path(self.temporary_directory.name) / "doctor-signatures"
+        self.signature_storage_patch = patch(
+            "backend.app.services.signatures.SIGNATURES_ROOT", self.signatures_root
+        )
+        self.signature_storage_patch.start()
         self.storage_patch = patch.object(storage, "SESSIONS_ROOT", self.sessions_root)
         self.storage_patch.start()
         self.patients_patch = patch.object(storage, "PATIENTS_ROOT", self.patients_root)
@@ -665,6 +705,7 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.generate_patch.stop()
         self.patients_patch.stop()
         self.storage_patch.stop()
+        self.signature_storage_patch.stop()
         self.temporary_directory.cleanup()
 
     def _generate_summary(self, **kwargs):
@@ -1146,6 +1187,31 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.assertEqual(generated.status_code, 200, generated.text)
         self.assertEqual(self.transcript_text, corrected)
 
+        signature_status = self.client.get("/api/doctors/me/signature")
+        self.assertFalse(signature_status.json()["registered"])
+        invalid_signature = self.client.put(
+            "/api/doctors/me/signature",
+            files={"file": ("signature.gif", b"not an image", "image/gif")},
+        )
+        self.assertEqual(invalid_signature.status_code, 400)
+        oversized_signature = self.client.put(
+            "/api/doctors/me/signature",
+            files={"file": ("signature.png", b"x" * (2 * 1024 * 1024 + 1), "image/png")},
+        )
+        self.assertEqual(oversized_signature.status_code, 413)
+        rejected_without_signature = self.client.post(
+            f"/api/consultations/{consultation_id}/approval", json={"approved": True}
+        )
+        self.assertEqual(rejected_without_signature.status_code, 409)
+        uploaded_signature = self.client.put(
+            "/api/doctors/me/signature",
+            files={"file": ("test_signature.png", TEST_SIGNATURE_PATH.read_bytes(), "image/png")},
+        )
+        self.assertEqual(uploaded_signature.status_code, 200, uploaded_signature.text)
+        self.assertTrue(uploaded_signature.json()["registered"])
+        self.assertNotIn("doctor-signatures", uploaded_signature.text)
+        self.assertNotEqual(signature_path("local-doctor"), signature_path("another-doctor"))
+
         rejected_approval = self.client.post(
             f"/api/consultations/{consultation_id}/approval",
             json={"approved": True},
@@ -1188,6 +1254,7 @@ class PatientWorkflowAPITests(unittest.TestCase):
         self.assertEqual(pdf_response.status_code, 200)
         pdf = fitz.open(stream=io.BytesIO(pdf_response.content), filetype="pdf")
         pdf_text = "\n".join(page.get_text() for page in pdf)
+        self.assertTrue(any(page.get_images() for page in pdf))
         for expected in (
             "Doctor Information",
             "Local Doctor",
@@ -1200,9 +1267,21 @@ class PatientWorkflowAPITests(unittest.TestCase):
             "Dietary Instructions",
             "Follow-Up Instructions",
             "Approval Information",
+            "Doctor's Approval",
         ):
             self.assertIn(expected, pdf_text)
         pdf.close()
+        replacement = self.client.put(
+            "/api/doctors/me/signature",
+            files={"file": ("test_signature.png", TEST_SIGNATURE_PATH.read_bytes(), "image/png")},
+        )
+        self.assertEqual(replacement.status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/api/clinical-summary/{consultation_id}").json()["approved"],
+            False,
+        )
+        stored = storage.load_session(consultation_id)
+        self.assertEqual(stored["approval_audit"][-1]["action"], "revoked_signature_replaced")
 
     def test_telugu_language_is_persisted_in_session(self):
         created = self.client.post(
